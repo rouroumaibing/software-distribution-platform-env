@@ -7,7 +7,7 @@
 #   - 推送+安装委托 run.sh（已支持 --keycloak-image 透传，eliminates T10）。
 #   - 复用 local-kind-dev/deploy-local.sh 的 4 个正确命名 TLS secret 接线（cert-create.sh 输出命名不匹配，此处显式建）。
 #
-# 覆盖的规避点（详见 log/2026-10-23-workaround-analysis.md）：
+# 覆盖的规避点：
 #   T2 由 sexec 推送侧解决；T1/T3/T5/T7/T8/T9/T10/T11 已固化进三仓 chart/build.sh；
 #   本脚本固化 T6（envoy 资源）、T9（默认 SC）、以及证书/网关前置，使人工跑标准流程无需临时传值或手改。
 #

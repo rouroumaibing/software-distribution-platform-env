@@ -20,6 +20,9 @@ REGISTRY_PASS=""
 KEYCLOAK_IMAGE=""                # 可选：hub 子 chart 的 keycloak 镜像 repository 覆盖（默认沿用 chart values 的 harbor）
 ROLLOUT_SVC_TARGET_PORT="80"     # canary 灰度服务 targetPort；example nginx 监听 80，覆盖 runner 的 8080 兜底
 ROLLOUT_IMAGE_PULL_SECRET="default-secret"  # canary/stable Pod 拉取私有 registry 镜像的 secret；CCE 预置 default-secret
+HUB_REPLICAS=""                  # hub 副本数；空 = 沿用 chart 默认（1）。HA 部署设 2
+COORDINATION_ENABLED=""          # hub 协调开关；空 = 沿用 chart 默认（false）。HA 部署设 true
+CLUSTER_ID=""                    # 协调集群身份；coordination.enabled=true 时必填（如 sdp-cloud）
 RUNTIME="nerdctl"                # 镜像操作运行时：nerdctl | docker
 DRY_RUN=0                        # 1 = 只打印将执行的命令，不实际执行
 
@@ -38,6 +41,11 @@ usage() {
   --keycloak-image <repo> 可选，覆盖 hub 子 chart 的 keycloak 镜像 repository（tag 沿用 chart 值）
   --rollout-target-port <n> canary 灰度服务 targetPort，默认 ${ROLLOUT_SVC_TARGET_PORT}（example nginx 监听 80）
   --rollout-pull-secret <name> canary/stable Pod 拉取凭据，默认 ${ROLLOUT_IMAGE_PULL_SECRET}；留空=公开仓库
+  --hub-ha <cluster-id>   hub 双副本 + 协调 + 关 artifact PVC（已验证 HA 形态），等价于
+                          --hub-replicas 2 --coordination --cluster-id <cluster-id>
+  --hub-replicas <n>      hub 副本数；默认沿用 chart 默认（1）
+  --coordination          启用 hub 协调框架（需同时给 --cluster-id）
+  --cluster-id <id>       协调集群身份；coordination 打开时必填（如 sdp-cloud）
   --runtime <name>        镜像操作运行时 nerdctl|docker，默认 ${RUNTIME}
   --dry-run               只打印将执行的命令，不实际执行
   -h, --help              显示本帮助
@@ -45,6 +53,7 @@ usage() {
 示例:
   ./run.sh --registry harbor.sdpworkflow.com/sdp
   ./run.sh --registry registry.example.com/sdp --runtime docker
+  ./run.sh --registry harbor.sdpworkflow.com/sdp --hub-ha sdp-cloud
   ./run.sh --registry swr.cn-north-4.myhuaweicloud.com/<project> --keycloak-image swr.cn-north-4.myhuaweicloud.com/<project>/keycloak
   ./run.sh --registry harbor.sdpworkflow.com/sdp --dry-run
 USAGE
@@ -60,6 +69,10 @@ while [[ $# -gt 0 ]]; do
         --keycloak-image) [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; KEYCLOAK_IMAGE="$2"; shift 2 ;;
         --rollout-target-port) [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; ROLLOUT_SVC_TARGET_PORT="$2"; shift 2 ;;
         --rollout-pull-secret) [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; ROLLOUT_IMAGE_PULL_SECRET="$2"; shift 2 ;;
+        --hub-ha)         [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数（cluster-id）"; usage; exit 1; }; HUB_REPLICAS=2; COORDINATION_ENABLED=true; CLUSTER_ID="$2"; shift 2 ;;
+        --hub-replicas)   [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; HUB_REPLICAS="$2"; shift 2 ;;
+        --coordination)   COORDINATION_ENABLED=true; shift ;;
+        --cluster-id)     [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; CLUSTER_ID="$2"; shift 2 ;;
         --runtime)        [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; RUNTIME="$2"; shift 2 ;;
         --dry-run)        DRY_RUN=1; shift ;;
         -h|--help)        usage; exit 0 ;;
@@ -155,6 +168,24 @@ for pkg in "${PKGS[@]}"; do
     fi
     if [[ "${component}" == "hub" && -n "${KEYCLOAK_IMAGE}" ]]; then
         helm_sets+=(--set "keycloak.image.repository=${KEYCLOAK_IMAGE}")
+    fi
+    # hub 协调框架 HA：--hub-ha 或显式参数开启。多副本时 artifact 的 RWO PVC 会 Multi-Attach
+    # 起不来（云上 v0.0.4 已验证），须关 pvcEnabled；生产长期形态应另配 S3 driver。
+    if [[ "${component}" == "hub" ]]; then
+        if [[ -n "${COORDINATION_ENABLED}" && "${COORDINATION_ENABLED}" != "false" && -z "${CLUSTER_ID}" ]]; then
+            echo "错误: 启用 coordination 必须指定 --cluster-id" >&2
+            exit 1
+        fi
+        [[ -z "${HUB_REPLICAS}" ]] || helm_sets+=(--set "basic.replicaCount=${HUB_REPLICAS}")
+        if [[ -n "${COORDINATION_ENABLED}" ]]; then
+            helm_sets+=(--set "coordination.enabled=${COORDINATION_ENABLED}")
+        fi
+        if [[ -n "${CLUSTER_ID}" ]]; then
+            helm_sets+=(--set "coordination.clusterId=${CLUSTER_ID}")
+        fi
+        if [[ "${HUB_REPLICAS:-1}" -gt 1 || "${COORDINATION_ENABLED:-false}" == "true" ]]; then
+            helm_sets+=(--set "artifact.pvcEnabled=false")
+        fi
     fi
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         echo "[dry-run] helm upgrade --install ${component} ${chart_dir} -n ${NAMESPACE} ${helm_sets[*]}"

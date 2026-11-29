@@ -821,7 +821,22 @@ stage_components() {
         )
         log "auth ON: issuer=$ISSUER hostAlias=$ENVOY_IP"
     fi
-    HUB_HELM_ARGS=(--set image.imageAddr="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/software-distribution-platform-hub:${VERSION}" --set image.pullPolicy=Always)
+    # 协调框架 HA：本地默认双副本 + coordination（与云上验收形态对齐）；kind 单节点下 RWO PVC
+    # 多挂载不稳，故关 artifact.pvcEnabled；harbor 镜像走节点 containerd mirror 直达，不需要
+    # chart 默认的 default-secret（本地不存在该 secret，带上会导致重建副本拉镜像 401）。
+    # 四项均可环境变量覆盖，便于临时单副本排障。
+    HUB_REPLICAS="${HUB_REPLICAS:-2}"
+    COORDINATION_ENABLED="${COORDINATION_ENABLED:-true}"
+    COORDINATION_CLUSTER_ID="${COORDINATION_CLUSTER_ID:-kind-dev}"
+    HUB_HELM_ARGS=(
+        --set image.imageAddr="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/software-distribution-platform-hub:${VERSION}"
+        --set image.pullPolicy=Always
+        --set-string image.imagePullSecrets=""
+        --set basic.replicaCount="$HUB_REPLICAS"
+        --set coordination.enabled="$COORDINATION_ENABLED"
+        --set coordination.clusterId="$COORDINATION_CLUSTER_ID"
+        --set artifact.pvcEnabled=false
+    )
     if [ ${#AUTH_SETS[@]} -gt 0 ]; then HUB_HELM_ARGS+=("${AUTH_SETS[@]}"); fi
     "$HELM" upgrade --install hub "$HUB_DIR/build/hub/charts/software-distribution-platform-hub" -n "$NS" "${HUB_HELM_ARGS[@]}"
     if [ -n "${SKIP_AUTH:-}" ]; then

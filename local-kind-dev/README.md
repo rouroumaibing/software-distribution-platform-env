@@ -84,6 +84,17 @@ cd software-distribution-platform-env/local-kind-dev
 ./deploy-local.sh stop           # 兼容空操作（console 经 ingress 访问，无本地进程可停）
 ```
 
+### 协调框架 HA 冒烟：`../test/e2e-coordination.sh`
+
+```bash
+../test/e2e-coordination.sh --setup      # 确认 hub >=2 副本 + coordination
+../test/e2e-coordination.sh --test       # 5 项：claim 三态 / 并发占坑 / master 接管 / report 角色协议 / sweep 超时
+../test/e2e-coordination.sh --all        # setup + test
+../test/e2e-coordination.sh --cleanup    # 兜底清理 coord-smoke-* 数据与临时 sweep 设置
+```
+
+脚本真源在 `../test/`，本地与云上共用同一份、无 wrapper：自动探活 8443/443 网关、定位 kubeconfig、从 DB/helm 取 token/target/clusterId；识别到 kind 上下文才默认放开升副本与强杀 master（kind 可重建），云上跑同一脚本默认只读、不强杀。
+
 ### 可覆盖的环境变量
 
 | 变量 | 默认 | 说明 |

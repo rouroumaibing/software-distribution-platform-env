@@ -22,6 +22,9 @@
 | `e2e-cancel-rerun.sh` | 取消/重跑定向验证（PASS=11） |
 | `e2e-canary.sh` | canary 真流量验收：release 流水线 → Rollout 步进 → 50% 暂停窗口合成流量采样 → 权重快照回流 → 100% 收口 |
 | `e2e-example-release.sh` | example 软件经 SDP API 单 stable 镜像直发验收 |
+| `../test/e2e-coordination.sh` | 协调框架 HA 冒烟（claim 三态 / 并发占坑 / master 接管 / report 角色协议 / sweep 超时）；本地与云上共用一份，自动探测环境 |
+
+协调冒烟脚本真源在 `../test/`，不在本目录——它与上述四个页面级 E2E 分属不同层：前者验 hub 多副本协调的正确性（依赖 >=2 副本 + coordination 已启用，且会强杀 master pod），是环境前置；后者验业务 API 契约。故不纳入 `gate-cloud.sh` 的串行编排。云上节点跑时默认只读、不强杀；`--setup` 升副本需 `--allow-mutate`、强杀测试需 `--with-disruptive` 显式开启。
 
 #### 云上验收 gate：`gate-cloud.sh`
 
