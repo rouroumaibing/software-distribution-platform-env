@@ -1,7 +1,9 @@
 #!/bin/bash
 # prod-deployment 部署脚本（云上托管 K8s）
 # 流程：检查工作目录下组件包 -> 通配匹配解压 -> 上传镜像到 registry -> helm3 安装 chart（渲染预检 + 提交失败即终止；不等待/不验证运行态）
-# 前提：组件包由三仓 build.sh 产出，格式 software-distribution-platform-<组件>-<版本>.tar.gz，
+# 前提：组件包由三仓 build.sh 产出，支持两种包名：
+#       新格式 <组件>_<版本>_<架构>_<北京时间秒级时间戳>.tar.gz（docs 仓 shared/VERSIONING.md）
+#       旧格式 software-distribution-platform-<组件>-<版本>.tar.gz（存量包兼容）
 #       包内含 charts/（chart 源目录）与 images/（docker 归档格式的镜像 tar）。
 # registry 的 project 须预先存在（如 harbor 的 sdp 项目），本脚本不创建。
 # 镜像操作走 --runtime 指定的容器运行时：nerdctl（CCE 托管节点，默认；要求 >= 2.x，
@@ -26,7 +28,8 @@ CLUSTER_ID=""                    # 协调集群身份；coordination.enabled=tru
 RUNTIME="nerdctl"                # 镜像操作运行时：nerdctl | docker
 DRY_RUN=0                        # 1 = 只打印将执行的命令，不实际执行
 
-COMPONENTS=(hub runner console)  # 已知组件前缀（用于从包名稳健提取组件与版本）
+COMPONENTS=(hub runner console)  # 已知组件（新包名首段 / 旧包名中段）
+ARCH=""                          # 可选 amd64|arm64：多架构包并存时按架构筛选
 
 usage() {
     cat <<USAGE
@@ -47,6 +50,7 @@ usage() {
   --coordination          启用 hub 协调框架（需同时给 --cluster-id）
   --cluster-id <id>       协调集群身份；coordination 打开时必填（如 sdp-cloud）
   --runtime <name>        镜像操作运行时 nerdctl|docker，默认 ${RUNTIME}
+  --arch <amd64|arm64>    可选，多架构包并存时按架构筛选；目录内单架构时无需指定
   --dry-run               只打印将执行的命令，不实际执行
   -h, --help              显示本帮助
 
@@ -74,6 +78,7 @@ while [[ $# -gt 0 ]]; do
         --coordination)   COORDINATION_ENABLED=true; shift ;;
         --cluster-id)     [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; CLUSTER_ID="$2"; shift 2 ;;
         --runtime)        [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; RUNTIME="$2"; shift 2 ;;
+        --arch)           [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; ARCH="$2"; shift 2 ;;
         --dry-run)        DRY_RUN=1; shift ;;
         -h|--help)        usage; exit 0 ;;
         *)                echo "错误: 未知参数 $1"; usage; exit 1 ;;
@@ -85,6 +90,7 @@ warn() { echo "[deploy][WARN] $*" >&2; }
 
 # ---------- 前置检查 ----------
 [[ "${RUNTIME}" == "nerdctl" || "${RUNTIME}" == "docker" ]] || { echo "错误: --runtime 只支持 nerdctl|docker"; exit 1; }
+[[ -z "${ARCH}" || "${ARCH}" == "amd64" || "${ARCH}" == "arm64" ]] || { echo "错误: --arch 只支持 amd64|arm64"; exit 1; }
 [[ -n "${REGISTRY}" ]] || { echo "错误: --registry 必填"; usage; exit 1; }
 command -v "${RUNTIME}" >/dev/null 2>&1 || { echo "错误: 未找到 ${RUNTIME}"; exit 1; }
 command -v helm  >/dev/null 2>&1 || { echo "错误: 未找到 helm3"; exit 1; }
@@ -94,11 +100,29 @@ if [[ -n "${KUBECONFIG_PATH}" ]]; then
 fi
 [[ -n "${REGISTRY_USER}" ]] || [[ -z "${REGISTRY_PASS}" ]] || { echo "错误: --registry-user 与 --registry-pass 须成对提供"; exit 1; }
 
-# 组件包通配匹配（software-distribution-platform-*.tar.gz）
-PKGS=( "${WORKDIR}"/software-distribution-platform-*.tar.gz )
-if [[ ${#PKGS[@]} -eq 0 || ! -e "${PKGS[0]}" ]]; then
-    echo "错误: ${WORKDIR} 下未找到组件包（software-distribution-platform-*.tar.gz）"
+# 组件包通配匹配：新格式 <组件>_<版本>_<架构>_<时间戳>.tar.gz + 旧格式存量包
+shopt -s nullglob
+PKGS=( "${WORKDIR}"/hub_*.tar.gz "${WORKDIR}"/runner_*.tar.gz "${WORKDIR}"/console_*.tar.gz \
+       "${WORKDIR}"/software-distribution-platform-*.tar.gz )
+shopt -u nullglob
+if [[ ${#PKGS[@]} -eq 0 ]]; then
+    echo "错误: ${WORKDIR} 下未找到组件包（新格式 <组件>_<版本>_<架构>_<时间戳>.tar.gz 或旧格式 software-distribution-platform-<组件>-<版本>.tar.gz）"
     exit 1
+fi
+# 同一组件+版本出现多架构包时要求显式指定 --arch，避免重复部署覆盖同一镜像 tag
+if [[ -z "${ARCH}" ]]; then
+    seen=""
+    for p in "${PKGS[@]}"; do
+        b="$(basename "${p}")"; b="${b%.tar.gz}"
+        [[ "${b}" == *_*_*_* ]] || continue
+        IFS='_' read -r c v a _stamp _rest <<< "${b}"
+        key="${c}:${v}"
+        if [[ ",${seen}," == *",${key},"* ]]; then
+            echo "错误: ${key} 存在多个架构包，请指定 --arch amd64|arm64" >&2
+            exit 1
+        fi
+        seen="${seen},${key}"
+    done
 fi
 
 run() {  # dry-run 感知的命令执行
@@ -116,19 +140,33 @@ fi
 
 # ---------- 主流程：循环处理每个包 ----------
 for pkg in "${PKGS[@]}"; do
-    base="$(basename "${pkg}")"; base="${base%.tar.gz}"   # e.g. software-distribution-platform-hub-v0.0.1
+    base="$(basename "${pkg}")"; base="${base%.tar.gz}"
 
-    # 从包名提取组件与版本（按已知组件前缀匹配，版本可含 -）
-    component=""; version=""
+    # 从包名提取组件/版本/架构：新格式 <组件>_<版本>_<架构>_<时间戳>；旧格式 software-distribution-platform-<组件>-<版本>
+    component=""; version=""; pkg_arch=""
+    if [[ "${base}" == *_*_*_* ]]; then
+        IFS='_' read -r component version pkg_arch _stamp _rest <<< "${base}"
+    fi
+    is_component=0
     for comp in "${COMPONENTS[@]}"; do
-        prefix="software-distribution-platform-${comp}-"
-        if [[ "${base}" == "${prefix}"* ]]; then
-            component="${comp}"; version="${base#"${prefix}"}"
-            break
-        fi
+        [[ "${component}" == "${comp}" ]] && { is_component=1; break; }
     done
+    if [[ ${is_component} -eq 0 ]]; then
+        component=""
+        for comp in "${COMPONENTS[@]}"; do
+            prefix="software-distribution-platform-${comp}-"
+            if [[ "${base}" == "${prefix}"* ]]; then
+                component="${comp}"; version="${base#"${prefix}"}"
+                break
+            fi
+        done
+    fi
     if [[ -z "${component}" ]]; then
         warn "无法识别包名，跳过: ${base}"
+        continue
+    fi
+    if [[ -n "${ARCH}" && -n "${pkg_arch}" && "${pkg_arch}" != "${ARCH}" ]]; then
+        log "跳过 ${pkg_arch} 包（--arch=${ARCH}）: ${base}"
         continue
     fi
     longname="software-distribution-platform-${component}"

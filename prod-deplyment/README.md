@@ -10,45 +10,11 @@
 | `hce-2.0-64bit-env.sh` | Huawei Cloud EulerOS 2.0 (x86_64) | **CCE 托管 K8s 节点**：复用宿主 containerd，走 nerdctl + buildkitd 路线（禁装 docker / containerd.io，会与 CCE 托管 containerd.service 冲突） |
 | `hce-2.0-64bit-deploy.sh` | Huawei Cloud EulerOS 2.0 (x86_64) | **SDP 平台一键部署（依赖 harbor）**：工具检查 → ns/secrets（幂等）→ postgresql → hub/console/runner（组件包）；网关/DNS/验证不在职责内 |
 | `deploy-without-harbor.sh` | 任意云 K8s（外部 OCI registry） | **SDP 平台一键部署（无需 harbor）**：证书+4 TLS secret+sdp-ca → 平台网关 → Envoy proxy 资源收敛 → 默认 SC 预检 → 委托 run.sh 把组件包直推任意 OCI registry（如 SWR）并 helm 安装；镜像不必事先入 harbor。拉取凭据经 `--pull-secret` 配置（默认 `default-secret`，留空=公开仓库）；`--pg-image` 接受相对 `--registry` 的 `name:tag` 或完整镜像地址 |
-| `run.sh` | —— | 部署运行入口（组件包 → 推镜像 → helm install）；`deploy-without-harbor.sh` 的前置/推送/安装委托对象 |
+| `run.sh` | —— | 部署运行入口（组件包 → 推镜像 → helm install）；`deploy-without-harbor.sh` 的前置/推送/安装委托对象。组件包兼容新旧两种命名：新格式 `{组件}_{版本}_{架构}_{时间戳}.tar.gz` 与旧格式 `software-distribution-platform-<组件>-<版本>.tar.gz`；同组件同版本多架构并存时须 `--arch amd64|arm64` 指定 |
 
-### E2E 验证脚本（云上节点直跑）
+### E2E 验证与云上验收 gate
 
-云上验证脚本（认证/取数全部脚本内动态完成，一条命令直跑；脚本真源在本目录）：
-
-| 脚本 | 覆盖范围 |
-| --- | --- |
-| `e2e-smoke.sh` | 全页面 API 契约冒烟（PASS=15） |
-| `e2e-cancel-rerun.sh` | 取消/重跑定向验证（PASS=11） |
-| `e2e-canary.sh` | canary 真流量验收：release 流水线 → Rollout 步进 → 50% 暂停窗口合成流量采样 → 权重快照回流 → 100% 收口 |
-| `e2e-example-release.sh` | example 软件经 SDP API 单 stable 镜像直发验收 |
-| `../test/e2e-coordination.sh` | 协调框架 HA 冒烟（claim 三态 / 并发占坑 / master 接管 / report 角色协议 / sweep 超时）；本地与云上共用一份，自动探测环境 |
-
-协调冒烟脚本真源在 `../test/`，不在本目录——它与上述四个页面级 E2E 分属不同层：前者验 hub 多副本协调的正确性（依赖 >=2 副本 + coordination 已启用，且会强杀 master pod），是环境前置；后者验业务 API 契约。故不纳入 `gate-cloud.sh` 的串行编排。云上节点跑时默认只读、不强杀；`--setup` 升副本需 `--allow-mutate`、强杀测试需 `--with-disruptive` 显式开启。
-
-#### 云上验收 gate：`gate-cloud.sh`
-
-把四个脚本串成一条可复现的验收 gate：按 `smoke → cancel-rerun → canary → example` 串行（前者是后者的前置，不可换序），每步 stdout/stderr `tee` 到 `gate-evidence/<UTC>/<script>.log`。判定**只认结尾 `RESULT: PASS=n FAIL=m` 行，不能只看退出码**（smoke / cancel-rerun 恒返回 0）：FAIL>0、无 RESULT 行或脚本非 0 退出即停，汇总写入同目录 `summary.txt`（步骤 / BASE / RESULT / 退出码 / 镜像 tag / 时间）。脚本只编排，不重写断言、不部署、不清理。
-
-前置条件：
-
-- 平台已部署、Runner online（`GET /targets` 有 online 项），且执行节点能访问 `BASE`（预检探活 `${BASE}/targets`）。
-- `TOKEN` 可由环境变量注入；留空时依赖 Keycloak password grant（`KC_ISSUER/KC_CLIENT/KC_USER/KC_PASS` 可覆盖），预检会先换取一次确认获取能力。
-- 仅 `canary` / `example` 需要 `kubectl` 与可读的 `KUBECONFIG`（默认 `/root/.kube/config`），以及 SWR 上的 stable / canary 镜像；预检按需检查，单项演练可跳过。
-
-用法与覆盖项：
-
-```bash
-./gate-cloud.sh                          # 全量四步
-./gate-cloud.sh --only=smoke             # 单项演练
-./gate-cloud.sh --only=canary,example    # 指定多步
-BASE=https://www.sdpworkflow.com/api/v1 \
-STABLE_IMG=swr.cn-north-4.myhuaweicloud.com/sdp-20261022/nginx-canary:v0.0.1 \
-CANARY_IMG=swr.cn-north-4.myhuaweicloud.com/sdp-20261022/nginx-canary:v0.0.2 \
-./gate-cloud.sh --only=canary
-```
-
-可覆盖环境变量：`BASE`、`TOKEN`、`KUBECONFIG`、`STABLE_IMG`、`CANARY_IMG`（另含 `KC_ISSUER/KC_CLIENT/KC_USER/KC_PASS`、`CURL`）；canary/example 另支持 `SAMPLE_IMAGE`（流量采样 pod 镜像，离线环境覆盖为私有 registry 地址）与 `REPLICAS`（复位/灰度基线副本数）。认证与断言骨架（token 换取 / `req` / `jqf` / `ok` / `bad` / `CURL`）抽在 `e2e-common.sh`，四个脚本 `source` 共享；smoke 保留自己的计数版 `req`（覆盖 common 定义）。
+云上验证脚本（页面级 E2E / 协调冒烟 / `gate-cloud.sh` 验收编排 / 后台执行辅助）真源统一在 [`../test/`](../test/README.md)，本地 kind 与云上节点跑同一份，自动探测环境；用法、前置条件与两层 E2E 边界说明见该目录 README。
 
 ### 环境清理脚本（云上节点直跑，与部署/验收同源）
 
@@ -67,7 +33,7 @@ CANARY_IMG=swr.cn-north-4.myhuaweicloud.com/sdp-20261022/nginx-canary:v0.0.2 \
 ## 网关与入口（云上约束）
 
 - 云上统一使用 CCE 官方「Envoy Gateway」插件（GatewayClass `envoy-gateway`），插件按 Gateway listeners 自动创建独享型 ELB；**不装社区版 Envoy Gateway**——自建 EG 数据面 svc 为 ClusterIP，云上无 MetalLB，无法对外暴露。
-- 网关 yaml：`gateway-harbor-cce.yaml`（harbor ELB）、`gateway-sdp-cce.yaml`（平台 ELB，https listener=443）；自建版备份在 `gw-backup-2026-10-19/`。
+- 网关 yaml：`gateway-harbor-cce.yaml`（harbor ELB）、`gateway-sdp-cce.yaml`（平台 ELB，https listener=443）。
 - 内网 DNS：`harbor.sdpworkflow.com`、`www.sdpworkflow.com` 分别指向两个 ELB IP。
 
 ## harbor 自签 CA 与节点分发

@@ -60,7 +60,7 @@ usage() {
   --dry-run                只打印将执行的命令，不实际执行
   -h, --help               显示本帮助
 
-前置：组件包 software-distribution-platform-{hub,runner,console}-*.tar.gz 须与本脚本同目录（prod-deplyment/）。
+前置：组件包须与本脚本同目录（prod-deplyment/），支持新格式 {hub,runner,console}_<版本>_<架构>_<时间戳>.tar.gz 与旧格式 software-distribution-platform-{hub,runner,console}-<版本>.tar.gz。
 USAGE
 }
 

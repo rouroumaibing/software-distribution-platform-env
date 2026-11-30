@@ -17,14 +17,15 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAMESPACE="sdp-workflow"
 REGISTRY="harbor.sdpworkflow.com/sdp"   # 镜像仓库（含 project）
-PACKAGES_DIR="${SCRIPT_DIR}"            # 组件包目录（software-distribution-platform-*.tar.gz）
+PACKAGES_DIR="${SCRIPT_DIR}"            # 组件包目录（新格式 <组件>_<版本>_<架构>_<时间戳>.tar.gz / 旧格式存量包）
 INFRA_DIR="${SCRIPT_DIR}"               # 基础设施目录（postgresql-*.tgz + postgresql-values.yaml）
 CERT_DIR="$(cd "${SCRIPT_DIR}/../cert-build/certs" 2>/dev/null && pwd || echo "")"  # ca.crt console.crt console.key
 KUBECONFIG_PATH=""                      # 空 = 节点默认 /root/.kube/config，否则继承环境
 KEYCLOAK_DB_PASSWORD="sdp"              # hub-keycloak-database secret 内容
 DRY_RUN=0
 
-COMPONENTS=(hub console runner)         # 部署顺序即数组顺序
+COMPONENTS=(hub console runner)         # 部署顺序即数组顺序；新包名首段 / 旧包名中段
+ARCH=""                                 # 可选 amd64|arm64：多架构包并存时按架构筛选
 
 usage() {
     cat <<USAGE
@@ -38,6 +39,7 @@ usage() {
   --cert-dir <dir>           证书目录（ca.crt console.crt console.key），默认 ${CERT_DIR:-未找到}
   --kubeconfig <path>        指定 kubeconfig（默认 /root/.kube/config 或环境 KUBECONFIG）
   --keycloak-db-password <p> hub-keycloak-database secret 口令，默认 ${KEYCLOAK_DB_PASSWORD}
+  --arch <amd64|arm64>       可选，多架构包并存时按架构筛选
   --dry-run                  只打印将执行的命令，不实际执行
   -h, --help                 显示本帮助
 
@@ -56,6 +58,7 @@ while [[ $# -gt 0 ]]; do
         --cert-dir)            [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; CERT_DIR="$2"; shift 2 ;;
         --kubeconfig)          [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; KUBECONFIG_PATH="$2"; shift 2 ;;
         --keycloak-db-password) [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; KEYCLOAK_DB_PASSWORD="$2"; shift 2 ;;
+        --arch)                [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; ARCH="$2"; shift 2 ;;
         --dry-run)             DRY_RUN=1; shift ;;
         -h|--help)             usage; exit 0 ;;
         *)                     echo "错误: 未知参数 $1"; usage; exit 1 ;;
@@ -94,11 +97,34 @@ PG_CHART="$(ls "${INFRA_DIR}"/postgresql-*.tgz 2>/dev/null | head -1 || true)"
 PG_VALUES="${INFRA_DIR}/postgresql-values.yaml"
 [[ -f "${PG_VALUES}" ]] || { echo "错误: 缺 ${PG_VALUES}"; exit 1; }
 
+[[ -z "${ARCH}" || "${ARCH}" == "amd64" || "${ARCH}" == "arm64" ]] || { echo "错误: --arch 只支持 amd64|arm64"; exit 1; }
+
+# 组件包匹配：新格式 <组件>_<版本>_<架构>_<时间戳>.tar.gz（按 --arch 筛选）优先，旧格式存量包兜底
+# 每组件只取一个包：与包名规范一致（同版本多次构建取最新），避免新旧并存时重复部署覆盖同一镜像 tag
 PKGS=()
 for comp in "${COMPONENTS[@]}"; do
-    pkg="$(ls "${PACKAGES_DIR}"/software-distribution-platform-"${comp}"-*.tar.gz 2>/dev/null | head -1 || true)"
-    [[ -n "${pkg}" ]] || { echo "错误: ${PACKAGES_DIR} 下未找到组件包 software-distribution-platform-${comp}-*.tar.gz"; exit 1; }
-    PKGS+=("${pkg}")
+    shopt -s nullglob
+    new_pkgs=( "${PACKAGES_DIR}"/"${comp}"_*.tar.gz )
+    old_pkgs=( "${PACKAGES_DIR}"/software-distribution-platform-"${comp}"-*.tar.gz )
+    shopt -u nullglob
+    chosen=""; chosen_stamp=""
+    if [[ ${#new_pkgs[@]} -gt 0 ]]; then
+        for p in "${new_pkgs[@]}"; do
+            b="$(basename "${p}")"; b="${b%.tar.gz}"
+            IFS='_' read -r c v a stamp _rest <<< "${b}"
+            [[ -n "${c}" && -n "${v}" && -n "${a}" && -z "${_rest}" ]] || continue
+            [[ -z "${ARCH}" || "${a}" == "${ARCH}" ]] || continue
+            # 14 位时间戳字典序即时间序，取最大者
+            [[ -z "${chosen}" || "${stamp}" > "${chosen_stamp}" ]] && { chosen="${p}"; chosen_stamp="${stamp}"; }
+        done
+    fi
+    if [[ -z "${chosen}" ]] && [[ ${#old_pkgs[@]} -gt 0 ]]; then
+        chosen="${old_pkgs[0]}"
+    fi
+    [[ -n "${chosen}" ]] || {
+        echo "错误: ${PACKAGES_DIR} 下未找到组件包 ${comp}（新格式 ${comp}_<版本>_<架构>_<时间戳>.tar.gz 或旧格式存量包；架构 ${ARCH:-任意}）"; exit 1;
+    }
+    PKGS+=( "${chosen}" )
 done
 
 # ---------- 阶段 1：ns + secrets（幂等，已存在即跳过） ----------
@@ -144,15 +170,26 @@ run helm upgrade --install postgresql "${PG_CHART}" -n "${NAMESPACE}" -f "${PG_V
 # ---------- 阶段 3：三组件（组件包 -> helm upgrade --install） ----------
 # chart values: image.imageAddr 为完整镜像引用；模板 namespace 取 values.namespace
 for pkg in "${PKGS[@]}"; do
-    base="$(basename "${pkg}")"; base="${base%.tar.gz}"   # software-distribution-platform-<comp>-<ver>
-    comp=""; version=""
+    base="$(basename "${pkg}")"; base="${base%.tar.gz}"
+    # 新格式 <组件>_<版本>_<架构>_<时间戳>；旧格式 software-distribution-platform-<组件>-<版本>
+    comp=""; version=""; pkg_arch=""
+    if [[ "${base}" == *_*_*_* ]]; then
+        IFS='_' read -r comp version pkg_arch _stamp _rest <<< "${base}"
+    fi
+    is_comp=0
     for c in "${COMPONENTS[@]}"; do
-        prefix="software-distribution-platform-${c}-"
-        if [[ "${base}" == "${prefix}"* ]]; then
-            comp="${c}"; version="${base#"${prefix}"}"
-            break
-        fi
+        [[ "${comp}" == "${c}" ]] && { is_comp=1; break; }
     done
+    if [[ ${is_comp} -eq 0 ]]; then
+        comp=""
+        for c in "${COMPONENTS[@]}"; do
+            prefix="software-distribution-platform-${c}-"
+            if [[ "${base}" == "${prefix}"* ]]; then
+                comp="${c}"; version="${base#"${prefix}"}"
+                break
+            fi
+        done
+    fi
     longname="software-distribution-platform-${comp}"
     image_ref="${REGISTRY}/${longname}:${version}"
     log "==> 组件=${comp} 版本=${version} 镜像=${image_ref}"

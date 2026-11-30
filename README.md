@@ -35,9 +35,7 @@
     └─ 读 docs/plans/FIDELITY-KIND-VS-CLOUD-2026-10-09.md
 ```
 
-> 云上验收脚本（`e2e-smoke.sh` / `e2e-cancel-rerun.sh` / `e2e-canary.sh`）真源在本仓 `prod-deplyment/`，云上节点直跑；结果状态见 docs 仓 `plans/STATUS.md`。
->
-> 环境无关的真实验证脚本统一放 `test/`（当前：`e2e-coordination.sh` 协调框架 HA 冒烟）；本地 kind 与云上节点跑同一份、脚本内自动探测 kubeconfig / 网关 / target / 破坏性权限，不设按环境分叉的 wrapper。新增此类脚本时进 `test/`，勿在 `local-kind-dev/` 或 `prod-deplyment/` 下另起副本。
+> 验证脚本真源统一在本仓 `test/`（页面级 E2E `e2e-smoke/cancel-rerun/canary/example-release`、协调框架 HA 冒烟 `e2e-coordination`、云上验收 gate `gate-cloud.sh`、后台执行辅助 `run-bg/stop-bg`）；本地 kind 与云上节点跑同一份、脚本内自动探测 kubeconfig / 网关 / target / 破坏性权限，不设按环境分叉的 wrapper。用法与前置条件见 `test/README.md`；新增验证类脚本进 `test/`，勿在 `local-kind-dev/` 或 `prod-deplyment/` 下另起副本。结果状态见 docs 仓 `plans/STATUS.md`。
 
 本地开发（一键部署 / 清理脚本）
 - `local-kind-dev/`：从工作区根迁来的 5 个本地联调脚本
