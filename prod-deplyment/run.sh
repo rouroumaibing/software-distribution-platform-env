@@ -233,6 +233,24 @@ for pkg in "${PKGS[@]}"; do
     run "${RUNTIME}" tag "${longname}:${version}" "${image_ref}"
     run "${RUNTIME}" push "${image_ref}"
 
+    # 2b) 包内附属镜像 tar（build.sh 备货的非组件镜像，如 keycloak-<tag>.tar）：
+    #     全部 load 幂等，load 产出的引用取末段 name:tag 推入 REGISTRY（扁平命名，
+    #     与 --keycloak-image 覆盖约定一致）。组件 tar 已在上方按完整引用处理，跳过。
+    if [[ "${DRY_RUN}" -ne 1 ]]; then
+        for extra_tar in "${WORKTMP}"/images/*.tar; do
+            [[ -f "${extra_tar}" ]] || continue
+            [[ "${extra_tar}" == "${image_tar}" ]] && continue
+            log "附属镜像 tar: $(basename "${extra_tar}")"
+            loaded="$("${RUNTIME}" load -i "${extra_tar}" | awk '/Loaded image:|Loaded image ID/ {sub(/Loaded image( ID)?: /,""); print; exit}')"
+            if [[ -z "${loaded}" || "${loaded}" == *"@"* ]]; then
+                warn "附属 tar 未产出可推引用（load 输出=${loaded:-空}），跳过: ${extra_tar}"
+                continue
+            fi
+            run "${RUNTIME}" tag "${loaded}" "${REGISTRY}/${loaded##*/}"
+            run "${RUNTIME}" push "${REGISTRY}/${loaded##*/}"
+        done
+    fi
+
     # 3) helm3 安装（不加 --wait、不验证部署结果；install 报错仅告警继续下一个包）
     #    chart values: image.imageAddr 为完整镜像引用；模板 namespace 取 values.namespace，与 -n 保持一致
     #    hub 带 keycloak 子 chart，其镜像默认 harbor.sdpworkflow.com/sdp/keycloak；

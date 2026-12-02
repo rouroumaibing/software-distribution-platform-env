@@ -326,4 +326,18 @@ if [[ "${VERIFY}" -eq 1 ]]; then
     fi
 fi
 
-log "部署流程结束（不含 DNS/节点 hosts；如需节点内解析 www.sdpworkflow.com，参考 log 中的 sdp-hosts-fix-ds.yaml）"
+log "部署流程结束"
+
+# ---------- 入口域名解析提示（脚本不写 DNS/hosts） ----------
+# 根治 = 云内网 DNS（private zone 把入口域名指到网关 ELB）；在此之前，入口域名的
+# 消费方（跳板机 / 本机浏览器等客户端）用 hosts 方案。Envoy 按 SNI 路由，直连
+# ELB IP 会 TLS reset，必须保留域名。ELB 地址自动取自 sdp-gateway status。
+if [[ "${DRY_RUN}" -ne 1 ]]; then
+    elb_ip="$(kubectl get gateway sdp-gateway -n sdp-workflow -o jsonpath='{.status.addresses[0].value}' 2>/dev/null || true)"
+    if [[ -n "${elb_ip}" ]]; then
+        log "入口域名解析（临时方案：在访问入口域名的客户端上执行以下幂等命令；根治=内网 DNS）："
+        log "  grep -q ' www.sdpworkflow.com\$' /etc/hosts || echo '${elb_ip} www.sdpworkflow.com harbor.sdpworkflow.com' >> /etc/hosts"
+    else
+        warn "未取到 sdp-gateway 地址（status.addresses），入口域名 hosts 命令需手工填 ELB IP"
+    fi
+fi

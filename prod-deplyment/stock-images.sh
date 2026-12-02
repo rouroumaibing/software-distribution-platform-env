@@ -9,6 +9,11 @@
 #   3. public-images/ 全量（--only tars）：目录内每个 tar load 后按文件名还原的
 #      镜像引用重打 tag 推送（harbor bitnamilegacy/* 等"归档仓库"镜像的离线备货主路径，
 #      不再依赖 docker.io/bitnamilegacy 归档仓库可达性）
+#   4. runner Job 镜像（--only job-images）：executor/job_builder.go 四个默认镜像的
+#      上游映射固化（git/curl/helm/kubectl）。kubectl 上游 bitnami/kubectl 已随 bitnami
+#      归档 404，缺省源改 bitnamilegacy/kubectl（KUBECTL_SOURCE 可指 registry.k8s.io/kubectl
+#      官方源，注意其 tag 形如 v1.30.3）。pull/push 按宿主平台单架构复制；arm 集群需
+#      --all-platforms 能力的工具或 SDP_JOB_IMAGE_* 覆盖（多架构复制属独立工程）
 #
 # tar 命名约定（public-images/ 单一真源，local-kind-dev 与 prod-deployment 共用）：
 #   镜像完整引用中的 "/" 编码为 "__"、name 与 tag 间的 ":" 编码为最后一个 "_"；
@@ -54,6 +59,14 @@ KEYCLOAK_SOURCE="${KEYCLOAK_SOURCE:-quay.io/keycloak/keycloak}"
 PG_TAR="${PG_TAR:-${IMAGES_DIR}/postgres_16-alpine.tar}"
 PG_IMAGE="${PG_IMAGE:-postgres:16-alpine}"
 
+# runner Job 镜像（上游映射与 runner/pkg/executor/job_builder.go Default* 同源）
+# kubectl 上游 bitnami/kubectl:1.30 已随 bitnami 归档 404，缺省走 bitnamilegacy 残留
+# （amd64+arm64 齐全）；官方替代 registry.k8s.io/kubectl（tag 形如 v1.30.3，multi-arch）
+GIT_SOURCE="${GIT_SOURCE:-docker.io/alpine/git:2.45.2}"
+CURL_SOURCE="${CURL_SOURCE:-docker.io/curlimages/curl:8.8.0}"
+HELM_SOURCE="${HELM_SOURCE:-docker.io/alpine/helm:3.14.4}"
+KUBECTL_SOURCE="${KUBECTL_SOURCE:-docker.io/bitnamilegacy/kubectl:1.30}"
+
 ONLY=""
 
 usage() {
@@ -61,7 +74,9 @@ usage() {
 用法: ./stock-images.sh [选项]
 
 选项:
-  --only keycloak|postgres|tars   只备货指定镜像（缺省全量；tars = public-images/ 全量）
+  --only keycloak|postgres|tars|job-images
+                              只备货指定镜像（缺省全量；tars = public-images/ 全量，
+                              job-images = runner Job 四镜像）
 
 环境变量覆盖（示例）:
   REGISTRY_ADDR=<host>        目标 registry 地址
@@ -71,6 +86,9 @@ usage() {
   KEYCLOAK_SOURCE=<image>     keycloak 上游镜像（离线 tar 缺失时的 pull 回退源）
   PG_TAR=<path>               postgres 离线镜像 tar 路径（缺省 IMAGES_DIR/postgres_16-alpine.tar）
   PG_IMAGE=<name:tag>         tar 内 postgres 镜像的 name:tag（load 后的原始 tag）
+  GIT_SOURCE / CURL_SOURCE / HELM_SOURCE / KUBECTL_SOURCE=<image>
+                              runner Job 镜像上游（kubectl 缺省 bitnamilegacy/kubectl:1.30，
+                              原 bitnami/kubectl 已随归档 404）
 USAGE
 }
 
@@ -164,12 +182,31 @@ stock_tars() {
     [[ ${fail} -eq 0 ]] || die "存在备货失败镜像（见上）"
 }
 
+stock_job_images() {
+    # 目标名扁平（<project>/git:2.45.2 等），与 job_builder.go Default* 一致
+    local item src dst name
+    for item in \
+        "git|${GIT_SOURCE}|git:2.45.2" \
+        "curl|${CURL_SOURCE}|curl:8.8.0" \
+        "helm|${HELM_SOURCE}|helm:3.14.4" \
+        "kubectl|${KUBECTL_SOURCE}|kubectl:1.30"; do
+        name="${item%%|*}"; item="${item#*|}"
+        src="${item%%|*}"; dst="$(repo "${item##*|}")"
+        log "job 镜像 ${name}: ${src} -> ${dst}"
+        "${RUNTIME}" pull "${src}"
+        "${RUNTIME}" tag "${src}" "${dst}"
+        "${RUNTIME}" push "${dst}"
+    done
+    log "job 镜像备货结束（单架构=宿主平台；arm 集群见头注释）"
+}
+
 # ---------- 主流程 ----------
 case "${ONLY}" in
-    "")        stock_keycloak; stock_postgres; stock_tars ;;
-    keycloak)  stock_keycloak ;;
-    postgres)  stock_postgres ;;
-    tars)      stock_tars ;;
-    *)         echo "错误: --only 仅支持 keycloak|postgres|tars"; usage; exit 1 ;;
+    "")         stock_keycloak; stock_postgres; stock_tars ;;
+    keycloak)   stock_keycloak ;;
+    postgres)   stock_postgres ;;
+    tars)       stock_tars ;;
+    job-images) stock_job_images ;;
+    *)          echo "错误: --only 仅支持 keycloak|postgres|tars|job-images"; usage; exit 1 ;;
 esac
 log "镜像备货结束"
