@@ -31,8 +31,8 @@
 #   GO_VERSION=1.27.2 NODE_VERSION=v22.23.3 ./hce-2.0-64bit-env.sh
 #   NERDCTL_VERSION=v2.4.1 BUILDKIT_VERSION=v0.34.0 ./hce-2.0-64bit-env.sh
 #
-# 范围说明：prod-deplyment/run.sh 运行还需要 helm3 + kubeconfig，属部署机依赖，
-#           不在本脚本安装范围内（缺失时仅告警）。
+# 范围说明：prod-deplyment/run.sh / deploy-without-harbor.sh 运行需要 helm3 + kubeconfig；
+#           helm3 由本脚本安装（HELM_VERSION 可覆盖），kubeconfig 属集群接入凭据不在安装范围。
 # =============================================================================
 
 set -euo pipefail
@@ -60,6 +60,9 @@ NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 NERDCTL_VERSION="${NERDCTL_VERSION:-v2.4.1}"
 BUILDKIT_VERSION="${BUILDKIT_VERSION:-v0.34.0}"
 CONTAINERD_SOCK="${CONTAINERD_SOCK:-/run/containerd/containerd.sock}"
+
+# helm：部署机依赖（run.sh / deploy-without-harbor.sh 均需），get.helm.sh 官方二进制
+HELM_VERSION="${HELM_VERSION:-v3.19.0}"
 
 PULL_TEST_IMAGES=( ubuntu:22.04 nginx:1.27-alpine )   # 三仓 Dockerfile 的全部基础镜像
 
@@ -89,6 +92,7 @@ usage() {
   NERDCTL_VERSION=v2.4.1       nerdctl GitHub release tag
   BUILDKIT_VERSION=v0.34.0     buildkit GitHub release tag
   CONTAINERD_SOCK=<path>       containerd socket（缺省 CCE 标准路径）
+  HELM_VERSION=v3.19.0         helm 安装版本（get.helm.sh 官方二进制）
   SDP_CODE_DIR=/var/sdp        代码目录（存在则清理 macOS tar 遗留并归一属主）
 USAGE
 }
@@ -341,6 +345,30 @@ ensure_pnpm() {
     log "pnpm 就绪: $(pnpm --version)"
 }
 
+# ---------- helm（部署机依赖：run.sh / deploy-without-harbor.sh 的 helm 入口） ----------
+helm_ok() {
+    command -v helm >/dev/null 2>&1
+}
+
+ensure_helm() {
+    if helm_ok; then
+        log "helm 已就绪: $(helm version --short 2>/dev/null | sed -n '1p')"
+        return 0
+    fi
+    if [[ "${CHECK_ONLY}" -eq 1 ]]; then
+        mark_missing "helm ${HELM_VERSION}（get.helm.sh 官方二进制）"
+        return 0
+    fi
+    local url="https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+    log "安装 helm ${HELM_VERSION}（get.helm.sh）..."
+    curl -fSL --retry 3 -o /tmp/helm.tar.gz "${url}"
+    tar -C /tmp -xzf /tmp/helm.tar.gz
+    install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
+    rm -rf /tmp/helm.tar.gz /tmp/linux-amd64
+    helm_ok || die "helm 安装后仍不可用"
+    log "helm 就绪: $(helm version --short 2>/dev/null | sed -n '1p')"
+}
+
 # ---------- 构建机网络韧性（/root/.npmrc，键存在则不动，幂等） ----------
 ensure_npmrc() {
     local f="/root/.npmrc" pair key
@@ -400,7 +428,8 @@ verify_all() {
     printf '%-12s %s\n' "nerdctl" "${v}"
     v="MISSING"; buildkitd_ok && v="$( (buildkitd --version 2>/dev/null || echo OK) | sed -n '1p')"
     printf '%-12s %s\n' "buildkitd" "${v}"
-    command -v helm >/dev/null 2>&1 || warn "helm 未安装：prod-deplyment/run.sh 部署时需要；不在本脚本安装范围，请另行安装"
+    v="MISSING"; helm_ok && v="$(helm version --short 2>/dev/null | sed -n '1p')"
+    printf '%-12s %s\n' "helm" "${v}"
     log "============================="
 }
 
@@ -431,6 +460,7 @@ main() {
     ensure_go
     ensure_node
     ensure_pnpm
+    ensure_helm
 
     if [[ "${CHECK_ONLY}" -eq 0 ]]; then
         ensure_npmrc

@@ -21,7 +21,7 @@ PACKAGES_DIR="${SCRIPT_DIR}"            # 组件包目录（新格式 <组件>_<
 INFRA_DIR="${SCRIPT_DIR}"               # 基础设施目录（postgresql-*.tgz + postgresql-values.yaml）
 CERT_DIR="$(cd "${SCRIPT_DIR}/../cert-build/certs" 2>/dev/null && pwd || echo "")"  # ca.crt console.crt console.key
 KUBECONFIG_PATH=""                      # 空 = 节点默认 /root/.kube/config，否则继承环境
-KEYCLOAK_DB_PASSWORD="sdp"              # hub-keycloak-database secret 内容
+KEYCLOAK_DB_PASSWORD="postgresql@123"       # hub-keycloak-database secret 内容
 DRY_RUN=0
 
 COMPONENTS=(hub console runner)         # 部署顺序即数组顺序；新包名首段 / 旧包名中段

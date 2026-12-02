@@ -10,7 +10,8 @@
 | `hce-2.0-64bit-env.sh` | Huawei Cloud EulerOS 2.0 (x86_64) | **CCE 托管 K8s 节点**：复用宿主 containerd，走 nerdctl + buildkitd 路线（禁装 docker / containerd.io，会与 CCE 托管 containerd.service 冲突） |
 | `hce-2.0-64bit-deploy.sh` | Huawei Cloud EulerOS 2.0 (x86_64) | **SDP 平台一键部署（依赖 harbor）**：工具检查 → ns/secrets（幂等）→ postgresql → hub/console/runner（组件包）；网关/DNS/验证不在职责内 |
 | `deploy-without-harbor.sh` | 任意云 K8s（外部 OCI registry） | **SDP 平台一键部署（无需 harbor）**：证书+4 TLS secret+sdp-ca → 平台网关 → Envoy proxy 资源收敛 → 默认 SC 预检 → 委托 run.sh 把组件包直推任意 OCI registry（如 SWR）并 helm 安装；镜像不必事先入 harbor。拉取凭据经 `--pull-secret` 配置（默认 `default-secret`，留空=公开仓库）；`--pg-image` 接受相对 `--registry` 的 `name:tag` 或完整镜像地址 |
-| `run.sh` | —— | 部署运行入口（组件包 → 推镜像 → helm install）；`deploy-without-harbor.sh` 的前置/推送/安装委托对象。组件包兼容新旧两种命名：新格式 `{组件}_{版本}_{架构}_{时间戳}.tar.gz` 与旧格式 `software-distribution-platform-<组件>-<版本>.tar.gz`；同组件同版本多架构并存时须 `--arch amd64|arm64` 指定 |
+| `run.sh` | —— | 部署运行入口（组件包 → 推镜像 → helm install）；`deploy-without-harbor.sh` 的前置/推送/安装委托对象。组件包兼容新旧两种命名：新格式 `{组件}_{版本}_{架构}_{时间戳}.tar.gz` 与旧格式 `software-distribution-platform-<组件>-<版本>.tar.gz`；同组件同版本多架构并存时须 `--arch amd64\|arm64` 指定 |
+| `stock-images.sh` | 任意（nerdctl/docker） | **第三方镜像备货**：把 chart 依赖的非本仓产出镜像（keycloak ← quay.io、postgres ← 离线 tar）pull/load 后重打 tag 推入 `REGISTRY_ADDR/REGISTRY_PROJECT`；前置=目标 registry 已登录（`${DOCKER_CONFIG:-$HOME/.docker}/config.json` 有凭据）。云上 keycloak 镜像即由此备入（chart 默认 harbor.sdpworkflow.com 仅 kind 可达） |
 
 ### E2E 验证与云上验收 gate
 

@@ -167,7 +167,7 @@ find_pg() {
 }
 pgq() {  # psql 单行查询
     find_pg || return 1
-    kubectl exec -n "$NS" "$PG_POD" -- psql -U sdp -d sdp -tAc "$1" 2>/dev/null
+    kubectl exec -n "$NS" "$PG_POD" -- psql -U postgresql -d CMDB -tAc "$1" 2>/dev/null
 }
 
 resolve_env() {
