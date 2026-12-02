@@ -10,7 +10,8 @@
 | `hce-2.0-64bit-env.sh` | Huawei Cloud EulerOS 2.0 (x86_64) | **CCE 托管 K8s 节点**：复用宿主 containerd，走 nerdctl + buildkitd 路线（禁装 docker / containerd.io，会与 CCE 托管 containerd.service 冲突） |
 | `hce-2.0-64bit-deploy.sh` | Huawei Cloud EulerOS 2.0 (x86_64) | **SDP 平台一键部署（依赖 harbor）**：工具检查 → ns/secrets（幂等）→ postgresql → hub/console/runner（组件包）；网关/DNS/验证不在职责内 |
 | `deploy-without-harbor.sh` | 任意云 K8s（外部 OCI registry） | **SDP 平台一键部署（无需 harbor）**：证书+4 TLS secret+sdp-ca → 平台网关 → Envoy proxy 资源收敛 → 默认 SC 预检 → 委托 run.sh 把组件包直推任意 OCI registry（如 SWR）并 helm 安装；镜像不必事先入 harbor。拉取凭据经 `--pull-secret` 配置（默认 `default-secret`，留空=公开仓库）；`--pg-image` 接受相对 `--registry` 的 `name:tag` 或完整镜像地址 |
-| `run.sh` | —— | 部署运行入口（组件包 → 推镜像 → helm install）；`deploy-without-harbor.sh` 的前置/推送/安装委托对象。组件包兼容新旧两种命名：新格式 `{组件}_{版本}_{架构}_{时间戳}.tar.gz` 与旧格式 `software-distribution-platform-<组件>-<版本>.tar.gz`；同组件同版本多架构并存时须 `--arch amd64\|arm64` 指定 |
+| `run.sh` | —— | 部署运行入口（组件包 → 推镜像 → helm install）；`deploy-without-harbor.sh` 的前置/推送/安装委托对象。组件包兼容新旧两种命名：新格式 `{组件}_{版本}_{架构}_{时间戳}.tar.gz` 与旧格式 `software-distribution-platform-<组件>-<版本>.tar.gz`；同组件同版本多架构并存时须 `--arch amd64\|arm64` 指定；`--harbor-node-access` 可在部署前为每节点建立 registry 可达性 |
+| `harbor-ca-trust.yaml` | —— | 节点侧 harbor 镜像拉取可达性模板（DaemonSet）：每节点幂等写 `/etc/hosts`（域名→网关 IP）与 `certs.d/<host>/hosts.toml`（`skip_verify=true`）；不落 CA、不改 `config.toml`、不重启 containerd（热更新）。由 `run.sh --harbor-node-access` 渲染占位符后 apply，真源同 pytest 内嵌模板 |
 | `stock-images.sh` | 任意（nerdctl/docker） | **第三方镜像备货**：把 chart 依赖的非本仓产出镜像（keycloak ← quay.io、postgres ← 离线 tar）pull/load 后重打 tag 推入 `REGISTRY_ADDR/REGISTRY_PROJECT`；前置=目标 registry 已登录（`${DOCKER_CONFIG:-$HOME/.docker}/config.json` 有凭据）。云上 keycloak 镜像即由此备入（chart 默认 harbor.sdpworkflow.com 仅 kind 可达） |
 
 ### E2E 验证与云上验收 gate
@@ -25,7 +26,7 @@
 | --- | --- |
 | `cleanup-sdp-platform.sh` | `sdp-workflow` 下 hub/console/runner/postgresql 四个 release（hub 卸载连带 keycloak）+ `sdp-gateway` 网关与全部 HTTPRoute（释放 CCE ELB）；可选 `--delete-crds` 删集群级平台 CRD、`--delete-namespace`/`--delete-pvc` 删 ns 与数据 |
 | `cleanup-nginx-canary.sh` | 两个 `nginx-canary` release（sdp-run / sdp-workflow）+ sdp-run 内 runner 动态创建的灰度遗留（Rollout / `nginx-canary-canary` Deploy / `nginx-canary-sdp` Svc / taskrun job）；可选 `--delete-namespace`/`--delete-pvc` |
-| `cleanup-harbor.sh` | `harbor` release + `harbor-gateway` 网关/路由 + `harbor-tls` secret + kube-system 的 `harbor-ca-trust` DaemonSet（节点 CA 分发）；registry PVC 设了 `resourcePolicy: keep`，需 `--delete-pvc`/`--delete-namespace` 才清数据 |
+| `cleanup-harbor.sh` | `harbor` release + `harbor-gateway` 网关/路由 + `harbor-tls` secret + kube-system 的 `harbor-ca-trust` DaemonSet（节点 registry 可达性）；registry PVC 设了 `resourcePolicy: keep`，需 `--delete-pvc`/`--delete-namespace` 才清数据 |
 
 > 不触碰 `envoy-gateway` GatewayClass（CCE 托管插件，删除即破坏插件）。清理顺序建议：先 nginx 与平台，最后 harbor。
 
@@ -37,15 +38,15 @@
 - 网关 yaml：`gateway-harbor-cce.yaml`（harbor ELB）、`gateway-sdp-cce.yaml`（平台 ELB，https listener=443）。
 - 内网 DNS：`harbor.sdpworkflow.com`、`www.sdpworkflow.com` 分别指向两个 ELB IP。
 
-## harbor 自签 CA 与节点分发
+## harbor 自签 CA 与节点镜像拉取可达性
 
 > 不走 harbor 时本节整体不适用：若改用 `deploy-without-harbor.sh`（镜像直推 SWR 等外部 registry），节点拉取的是云厂商 registry 或公网镜像，无需信任 harbor 自签 CA；同时只需 `gateway-sdp-cce.yaml`（平台 ELB），`gateway-harbor-cce.yaml` 与 `harbor.sdpworkflow.com` 的内网 DNS 均无需配置。
 
-节点拉 harbor 镜像要求信任 harbor 的自签 CA（根 CA 见 `cert-build/certs/`），这取决于**拉镜像的节点**而非 harbor 所在位置，固定 harbor 节点不能消除该要求。现状方案为 privileged DaemonSet（`harbor-ca-trust`）向所有节点分发 CA 并重启 containerd，缺陷是新节点存在启动竞态。后续根治优先级：
+节点拉 harbor 镜像有两个障碍：节点宿主机 DNS 无 `harbor.sdpworkflow.com` 记录（NXDOMAIN），且 harbor 用自签 CA。这取决于**拉镜像的节点**而非 harbor 所在位置，固定 harbor 节点不能消除。现状方案为每节点 DaemonSet（`harbor-ca-trust`，`run.sh --harbor-node-access` 渲染 apply）：① `/etc/hosts` 写域名→网关 svc ClusterIP（Envoy 按 SNI 路由，直连 IP 返回 000，故保留域名）；② `certs.d/<host>/hosts.toml` 用 `skip_verify=true` 跳过自签校验。containerd v2 已废弃 `config.toml` 的 `insecure_skip_verify`/`registry.mirrors`（仅 `hosts.toml` 生效），且 `hosts.toml` 支持热更新——不落 CA、不改 `config.toml`、不重启 containerd，新节点纳管即由 DaemonSet 收敛，无启动竞态。根治优先级：
 
-1. **正规 CA 证书**（推荐根治）：网关 TLS 终结处替换为节点已信任的证书（云上托管证书 / 企业 CA 签发），节点无需任何分发。
-2. **CCE 节点池初始化脚本 / 自定义镜像**：把 CA 安装固化进节点池"安装后执行脚本"，新节点纳管即带 CA，无竞态。
-3. **DaemonSet 分发**（现状）：可用但需接受新节点启动竞态。
+1. **正规 CA + 内网 DNS**（推荐根治）：网关 TLS 终结处换节点已信任的证书，内网 DNS 配好域名记录，节点侧零改动。
+2. **节点池初始化脚本 / 自定义镜像**：把 hosts 映射与 CA 固化进节点池"安装后执行脚本"。
+3. **DaemonSet 客户端覆盖**（现状）：每节点幂等收敛，已消除新节点竞态。
 
 ## 镜像构建工具链要求（containerd 路线）
 

@@ -1,0 +1,73 @@
+# 节点侧 harbor 镜像拉取可达性（云上多节点，CCE）——归 prod-deplyment/。
+#
+# 背景：平台 pod 镜像走 harbor.sdpworkflow.com（自签 CA 签发），拉取发生在各节点
+# containerd。两个障碍：①节点宿主机 DNS 无该域名记录（NXDOMAIN）；②containerd
+# 不信任自签 CA。跳板机一台改 /etc/hosts + update-ca-trust 对多节点无效。
+#
+# 方案（客户端侧 endpoint 覆盖，不碰 config.toml、不落 CA、不重启 containerd）：
+#   - /etc/hosts 写域名→网关 IP：Envoy 网关按 SNI 路由，必须保留域名（直连 IP 返回 000）；
+#   - certs.d/<host>/hosts.toml 用 skip_verify=true 跳过自签证书校验。containerd v2
+#     已废弃 config.toml 的 insecure_skip_verify/registry.mirrors（仅 hosts.toml 生效），
+#     且 hosts.toml 官方支持热更新，无需重启 containerd。
+#
+# 用法（把 __HARBOR_HOST__ / __GATEWAY_IP__ 替换为实际值）:
+#   sed -e 's|__HARBOR_HOST__|harbor.sdpworkflow.com|g' \
+#       -e 's|__GATEWAY_IP__|<harbor-gateway svc ClusterIP>|g' \
+#       harbor-ca-trust.yaml | kubectl apply -f -
+#   kubectl -n kube-system rollout status ds/harbor-ca-trust --timeout=5m
+# 幂等：DaemonSet 每节点一个 Pod，重复 apply 收敛到同态；容器命令幂等写文件。
+#
+# cleanup-harbor.sh 会删除本 DaemonSet；harbor 移除后不再需要。
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: harbor-ca-trust
+  namespace: kube-system
+  labels:
+    app: harbor-ca-trust
+spec:
+  selector:
+    matchLabels:
+      app: harbor-ca-trust
+  template:
+    metadata:
+      labels:
+        app: harbor-ca-trust
+    spec:
+      tolerations:
+        - operator: Exists   # 控制面/taint 节点也要能拉 harbor 镜像
+      containers:
+        - name: registry-access
+          image: docker.io/library/busybox:1.37
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              HOST=__HARBOR_HOST__
+              GW=__GATEWAY_IP__
+              # ① 域名解析：幂等写 hosts（删旧行再补，避免重复累积）
+              grep -v " ${HOST}\$" /host/etc/hosts > /tmp/hosts.sdp || true
+              printf '%s %s\n' "$GW" "$HOST" >> /tmp/hosts.sdp
+              cp /tmp/hosts.sdp /host/etc/hosts
+              rm -f /tmp/hosts.sdp
+              # ② TLS：hosts.toml 跳过自签证书校验（containerd v2 热更新）
+              DST="/host/etc/containerd/certs.d/${HOST}"
+              mkdir -p "${DST}"
+              cat > "${DST}/hosts.toml" <<EOF
+              server = "https://${HOST}"
+
+              [host."https://${HOST}"]
+                capabilities = ["pull", "resolve", "push"]
+                skip_verify = true
+              EOF
+              sleep infinity
+          volumeMounts:
+            - name: host-root
+              mountPath: /host
+      volumes:
+        - name: host-root
+          hostPath:
+            path: /
+            type: Directory

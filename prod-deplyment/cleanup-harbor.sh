@@ -5,8 +5,8 @@
 #   - harbor 命名空间下的 helm release：harbor（bitnamicharts/harbor 27.0.3）
 #   - harbor 命名空间下的 Gateway `harbor-gateway` 与 HTTPRoute（harbor / harbor-http-redirect，释放 ELB）
 #   - harbor 命名空间下的 TLS Secret `harbor-tls`（helm 卸载不清理）
-#   - kube-system 下的 `harbor-ca-trust` DaemonSet（特权，向所有节点分发 harbor 自签 CA 并重启 containerd；
-#     harbor 移除后不再需要，留之会在节点重启时做无意义 containerd 重启）
+#   - kube-system 下的 `harbor-ca-trust` DaemonSet（每节点写 /etc/hosts 域名映射与 certs.d/hosts.toml；
+#     harbor 移除后不再需要，留之会在新节点纳管时写入失效的域名映射）
 #
 # 不可逆选项（默认关闭，需显式开启）：
 #   --delete-pvc         删除 harbor 下 PVC（registry 50Gi + postgres 8Gi + trivy 5Gi + redis 8Gi + jobservice 1Gi）；
@@ -126,7 +126,7 @@ run kubectl delete httproute -n "${NAMESPACE}" --all --ignore-not-found
 run kubectl delete secret harbor-tls -n "${NAMESPACE}" --ignore-not-found
 
 # ---------- 阶段 4：删除 harbor-ca-trust DaemonSet ----------
-log "==> 删除 ${CA_TRUST_NS}/${CA_TRUST_DS} DaemonSet（节点 CA 分发，harbor 移除后无需保留）"
+log "==> 删除 ${CA_TRUST_NS}/${CA_TRUST_DS} DaemonSet（节点 registry 可达性，harbor 移除后无需保留）"
 run kubectl delete ds "${CA_TRUST_DS}" -n "${CA_TRUST_NS}" --ignore-not-found
 
 # ---------- 阶段 5：可选删除 PVC / 命名空间 ----------

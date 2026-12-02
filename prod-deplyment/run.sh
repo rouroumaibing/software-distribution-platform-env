@@ -27,6 +27,11 @@ COORDINATION_ENABLED=""          # hub 协调开关；空 = 沿用 chart 默认�
 CLUSTER_ID=""                    # 协调集群身份；coordination.enabled=true 时必填（如 sdp-cloud）
 RUNTIME="nerdctl"                # 镜像操作运行时：nerdctl | docker
 DRY_RUN=0                        # 1 = 只打印将执行的命令，不实际执行
+HARBOR_NODE_ACCESS=0             # 1 = 部署前为节点建立 registry 可达性（域名映射 + containerd hosts.toml）
+HARBOR_ACCESS_HOST=""            # 目标 registry host；空 = 从 --registry 推导
+HARBOR_GATEWAY_NS="harbor"       # harbor-gateway svc 所在命名空间
+HARBOR_GATEWAY_SVC="harbor-gateway"
+NODE_ACCESS_MANIFEST="${SCRIPT_DIR}/harbor-ca-trust.yaml"  # 节点访问模板（本目录，与 pytest 内嵌同型）
 
 COMPONENTS=(hub runner console)  # 已知组件（新包名首段 / 旧包名中段）
 ARCH=""                          # 可选 amd64|arm64：多架构包并存时按架构筛选
@@ -51,6 +56,11 @@ usage() {
   --cluster-id <id>       协调集群身份；coordination 打开时必填（如 sdp-cloud）
   --runtime <name>        镜像操作运行时 nerdctl|docker，默认 ${RUNTIME}
   --arch <amd64|arm64>    可选，多架构包并存时按架构筛选；目录内单架构时无需指定
+  --harbor-node-access    部署前为每节点建立 registry 可达性（域名映射 + containerd hosts.toml）；
+                         仅自建 harbor（自签 CA / 节点 DNS 无记录）场景需要，SWR 等外部仓库勿加
+  --harbor-access-host <h> 节点访问目标域名，默认从 --registry 的 host 部分推导
+  --harbor-gateway-ns <ns> harbor-gateway svc 所在命名空间，默认 harbor
+  --harbor-gateway-svc <s> 提供网关 ClusterIP 的 svc 名，默认 harbor-gateway
   --dry-run               只打印将执行的命令，不实际执行
   -h, --help              显示本帮助
 
@@ -60,6 +70,7 @@ usage() {
   ./run.sh --registry harbor.sdpworkflow.com/sdp --hub-ha sdp-cloud
   ./run.sh --registry swr.cn-north-4.myhuaweicloud.com/<project> --keycloak-image swr.cn-north-4.myhuaweicloud.com/<project>/keycloak
   ./run.sh --registry harbor.sdpworkflow.com/sdp --dry-run
+  ./run.sh --registry harbor.sdpworkflow.com/sdp --harbor-node-access   # 自建 harbor 多节点
 USAGE
 }
 
@@ -79,6 +90,10 @@ while [[ $# -gt 0 ]]; do
         --cluster-id)     [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; CLUSTER_ID="$2"; shift 2 ;;
         --runtime)        [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; RUNTIME="$2"; shift 2 ;;
         --arch)           [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; ARCH="$2"; shift 2 ;;
+        --harbor-node-access) HARBOR_NODE_ACCESS=1; shift ;;
+        --harbor-access-host)  [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; HARBOR_ACCESS_HOST="$2"; shift 2 ;;
+        --harbor-gateway-ns)   [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; HARBOR_GATEWAY_NS="$2"; shift 2 ;;
+        --harbor-gateway-svc)  [[ $# -lt 2 ]] && { echo "错误: $1 缺少参数"; usage; exit 1; }; HARBOR_GATEWAY_SVC="$2"; shift 2 ;;
         --dry-run)        DRY_RUN=1; shift ;;
         -h|--help)        usage; exit 0 ;;
         *)                echo "错误: 未知参数 $1"; usage; exit 1 ;;
@@ -99,6 +114,36 @@ if [[ -n "${KUBECONFIG_PATH}" ]]; then
     export KUBECONFIG="${KUBECONFIG_PATH}"
 fi
 [[ -n "${REGISTRY_USER}" ]] || [[ -z "${REGISTRY_PASS}" ]] || { echo "错误: --registry-user 与 --registry-pass 须成对提供"; exit 1; }
+
+# ---------- 节点侧 registry 可达性（opt-in，仅自建 harbor 场景） ----------
+# 平台 pod 镜像由各节点 containerd 从 registry 拉取；自建 harbor 用自签 CA 且节点
+# DNS 无该域名记录，须先让每个节点能解析并信任域名。模板真源 = 本目录
+# harbor-ca-trust.yaml：① /etc/hosts 写域名→网关 IP（Envoy 按 SNI 路由须保留域名）；
+# ② certs.d/<host>/hosts.toml 用 skip_verify 跳过自签校验（containerd v2 热更新）。
+# 不落 CA、不改 config.toml、不重启 containerd；DaemonSet 每节点幂等收敛。
+if [[ "${HARBOR_NODE_ACCESS}" -eq 1 ]]; then
+    [[ -f "${NODE_ACCESS_MANIFEST}" ]] || { echo "错误: 节点访问模板不存在: ${NODE_ACCESS_MANIFEST}"; exit 1; }
+    command -v kubectl >/dev/null 2>&1 || { echo "错误: --harbor-node-access 需要 kubectl"; exit 1; }
+    access_host="${HARBOR_ACCESS_HOST:-${REGISTRY%%/*}}"
+    [[ -n "${access_host}" ]] || { echo "错误: 无法从 --registry 推导 host，请用 --harbor-access-host 指定"; exit 1; }
+    gw_ip=""
+    if [[ "${DRY_RUN}" -eq 0 ]]; then
+        gw_ip="$(kubectl -n "${HARBOR_GATEWAY_NS}" get svc "${HARBOR_GATEWAY_SVC}" -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)"
+        [[ -n "${gw_ip}" ]] || { echo "错误: 无法获取 ${HARBOR_GATEWAY_NS}/${HARBOR_GATEWAY_SVC} ClusterIP"; exit 1; }
+    fi
+    manifest_tmp="$(mktemp "${TMPDIR:-/tmp}/sdp-node-access-XXXXXX")"
+    sed -e "s|__HARBOR_HOST__|${access_host}|g" -e "s|__GATEWAY_IP__|${gw_ip:-__GATEWAY_IP__}|g" \
+        "${NODE_ACCESS_MANIFEST}" > "${manifest_tmp}"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        echo "[dry-run] kubectl apply -f ${manifest_tmp} (host=${access_host}, gateway=<query ${HARBOR_GATEWAY_NS}/${HARBOR_GATEWAY_SVC}>)"
+        echo "[dry-run] kubectl -n kube-system rollout status ds/harbor-ca-trust --timeout=5m"
+    else
+        kubectl apply -f "${manifest_tmp}"
+        kubectl -n kube-system rollout status ds/harbor-ca-trust --timeout=5m
+        log "节点 registry 可达性 DaemonSet 已就绪 (host=${access_host}, gateway=${gw_ip})"
+    fi
+    rm -f "${manifest_tmp}"
+fi
 
 # 组件包通配匹配：新格式 <组件>_<版本>_<架构>_<时间戳>.tar.gz + 旧格式存量包
 shopt -s nullglob
