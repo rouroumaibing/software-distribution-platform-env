@@ -124,6 +124,6 @@ done
 
 # ----- 校验和 + 合成大版本聚合包 -----
 ( cd "${staging}" && ${SHACMD} hub_*.tar.gz runner_*.tar.gz console_*.tar.gz > SHA256SUMS.txt )
-( cd "${staging}" && tar -zcvf "${releaseName}" hub_*.tar.gz runner_*.tar.gz console_*.tar.gz SHA256SUMS.txt )
+( cd "${staging}" && COPYFILE_DISABLE=1 tar --exclude '._*' --exclude '.DS_Store' -zcvf "${releaseName}" hub_*.tar.gz runner_*.tar.gz console_*.tar.gz SHA256SUMS.txt )
 echo "== 大版本聚合包: ${staging}/${releaseName} =="
 cat "${staging}/SHA256SUMS.txt"
