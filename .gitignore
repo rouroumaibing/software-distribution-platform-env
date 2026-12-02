@@ -3,6 +3,7 @@
 
 # ---- kind 集群自动生成的 kubeconfig（含 CA 数据与本地地址，环境相关，绝不入库）----
 /.kubeconfig
+/local-kind-dev/.kubeconfig
 
 # ---- 第三方 helm chart 二进制：不入库，避免仓库膨胀与版本漂移 ----
 # 部署前需手动放置或从 helm registry 拉取（oci://docker.io/envoyproxy/gateway-helm v1.6.1、
@@ -25,11 +26,8 @@
 # ---- deploy-local.sh 阶段化跨段状态（本地运行时产物，不入库）----
 /local-kind-dev/.deploy-state.env
 
-# ---- 离线镜像缓存（docker save 落盘，约 1.6GB；经 load-images.sh 手动加载，不入库）----
-/local-kind-dev/images/
-local-kind-dev/.kubeconfig
+# ---- 离线镜像缓存（docker save 落盘，约 1.6GB；load-images.sh / stock-images.sh 共用，不入库）----
+/public-images
 
 # ---- release.sh 发布产物（大版本聚合包/SHA256SUMS/拉取的三仓代码副本，不入库）----
 /prod-deplyment/output/
-
-/public-images

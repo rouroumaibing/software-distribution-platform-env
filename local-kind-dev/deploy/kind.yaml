@@ -10,7 +10,7 @@
 #     host 8082 -> 节点 31800（网关 http listener）
 #     host 443  -> 节点 30443（harbor：宿主 docker push / 浏览器；节点拉镜像不经宿主，
 #                  集群内经 CoreDNS 把 harbor.sdpworkflow.com 解析到网关 ClusterIP 直达）
-#   代价：改宿主端口须重建集群（重建由 images/ 离线缓存 + 幂等部署兜底，可接受）。
+#   代价：改宿主端口须重建集群（重建由 public-images/ 离线缓存 + 幂等部署兜底，可接受）。
 # - containerd mirror：
 #   * localhost:5000 —— 仅作 bootstrap 中转（harbor 自身 bitnamilegacy 镜像、envoy 控制面/数据面镜像、
 #     节点直拉 docker.io 被失效代理挡死，故这些"启动期依赖"经 kind docker 网络里的 kind-registry 中转）。
@@ -25,7 +25,7 @@ name: sdp-dev
 nodes:
   - role: control-plane
     # node 镜像显式固定：kind 默认镜像随二进制版本漂移（v0.20 默认 v1.27.3，v0.29 默认 v1.33.1），
-    # 不固定则换 kind 版本即触发出网拉取（本机出网不稳必卡死）。固定值与 images/ 离线缓存一致，
+    # 不固定则换 kind 版本即触发出网拉取（本机出网不稳必卡死）。固定值与 public-images/ 离线缓存一致，
     # 本地 docker 有该镜像时 kind 直接用，零出网。
     image: kindest/node:v1.27.3
     # extraPortMappings 是 node 级字段（挂 nodes 条目下，非 Cluster 顶层——kind v0.29 顶层解码报 not found）。

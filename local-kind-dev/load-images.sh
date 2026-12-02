@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# 离线镜像缓存加载器：把 images/ 下 docker save 落盘的 tar 全部 load 进宿主 docker。
+# 离线镜像缓存加载器：把 public-images/ 下 docker save 落盘的 tar 全部 load 进宿主 docker。
+# 镜像缓存单一真源 = env 仓根 public-images/（与 prod-deployment 备货共用同一份）；
 # 独立工具，不被 deploy-local.sh 引用；部署前手动执行一次即可，后续拉起环境
 # 不再依赖到 docker.io 的出网（解决本机出网握手不稳导致的拉取卡死）。
 #
 # 用法：
-#   ./load-images.sh                 # 加载 images/ 下全部 tar（已存在的镜像 docker load 幂等跳过层）
+#   ./load-images.sh                 # 加载 public-images/ 下全部 tar（已存在的镜像 docker load 幂等跳过层）
 #   ./load-images.sh -l              # 仅列出缓存内容与对应 tar 大小
 #   ./load-images.sh <file.tar> ...  # 只加载指定 tar
+#   IMG_DIR=<dir> ./load-images.sh   # 覆盖缓存目录
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-IMG_DIR="${IMG_DIR:-${SCRIPT_DIR}/images}"
+IMG_DIR="${IMG_DIR:-${SCRIPT_DIR}/../public-images}"
 DOCKER_TIMEOUT="${DOCKER_TIMEOUT:-600}"
 
 usage() {

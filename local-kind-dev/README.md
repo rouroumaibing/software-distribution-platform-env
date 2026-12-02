@@ -46,7 +46,7 @@
 > sdp 网关仍用 `:8443`（2026-09-23 既定：与 Keycloak issuer / 浏览器访问端口三方一致）。
 > 若要 sdp 也改 443，需把两个网关合并为一个 Envoy 并修正 TLS secret 命名（`console-ingress-tls` 当前由 gateway 引用、但 cert 脚本产出的是 `console-server-secret`），属于独立一轮改造，**本脚手架未做**。
 
-网关数据面 svc **均为 NodePort、固定端口**（harbor / sdp 各一套独立 GatewayClass + EnvoyProxy；EG 实测接受 `type: NodePort` 并自动转换 svc，CRD 无法声明固定 nodePort 值——固定值由 `deploy-local.sh` 在 svc 创建后幂等 patch，实测不回改）；**端口号不进任何域名/镜像引用**。宿主访问统一走 kind `extraPortMappings`（docker-proxy 常驻、随集群存活，不依赖任何 port-forward 进程；改宿主端口须重建集群，由 images/ 离线缓存兜底）。
+网关数据面 svc **均为 NodePort、固定端口**（harbor / sdp 各一套独立 GatewayClass + EnvoyProxy；EG 实测接受 `type: NodePort` 并自动转换 svc，CRD 无法声明固定 nodePort 值——固定值由 `deploy-local.sh` 在 svc 创建后幂等 patch，实测不回改）；**端口号不进任何域名/镜像引用**。宿主访问统一走 kind `extraPortMappings`（docker-proxy 常驻、随集群存活，不依赖任何 port-forward 进程；改宿主端口须重建集群，由 public-images/ 离线缓存兜底）。
 
 ---
 

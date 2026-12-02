@@ -17,7 +17,7 @@
 | EG 插件来源 | `helm pull envoyproxy/gateway-helm --version 1.6.1`（社区 chart，二进制不入库，部署前拉取） | 云控制台安装的 CCE 官方插件，不装社区 chart；yaml 见 `gateway-sdp-cce.yaml` / `gateway-harbor-cce.yaml` |
 | DNS / CoreDNS | 节点 `/etc/resolv.conf` 前置 CoreDNS（10.96.0.10），`rewrite name harbor.sdpworkflow.com` → harbor 网关 ClusterIP；不依赖宿主进程 | 真内网 DNS：`harbor.sdpworkflow.com` / `www.sdpworkflow.com` 分别指向两个 ELB IP；无 rewrite |
 | 证书入口 | `cert-build/cert-create.sh` 自签 CA（`*.sdpworkflow.com`）+ 手动信任（节点 `insecure-registries` 或安装 ca.crt 为系统信任根）；`harbor-tls` / `console-ingress-tls` 等 secret；不装 cert-manager | 自签 CA 经 privileged DaemonSet `harbor-ca-trust` 分发全节点并重启 containerd，网关 TLS 终结处配 4 个 TLS secret；正规 CA 消除分发为后续项；不装 cert-manager |
-| 重建成本 | 改了 `deploy/kind.yaml`（mirror / 端口映射）必须重建集群，镜像离线缓存在 `images/` | 部署脚本幂等；清理默认可逆（保留 ns/PVC），删数据须显式 `--delete-namespace` / `--delete-pvc` |
+| 重建成本 | 改了 `deploy/kind.yaml`（mirror / 端口映射）必须重建集群，镜像离线缓存在仓根 `public-images/`（与云上备货共用） | 部署脚本幂等；清理默认可逆（保留 ns/PVC），删数据须显式 `--delete-namespace` / `--delete-pvc` |
 
 ### 何时选哪条（决策树）
 
@@ -25,7 +25,7 @@
 你要做什么？
 ├─ 改代码 / 跑日常 E2E / 看 helm 渲染 / 构建镜像
 │   └─ 选 local kind：读 local-kind-dev/README.md
-│       └─ 离线环境先 load-images.sh；改过 kind.yaml 必须重建集群
+│       └─ 离线环境先 load-images.sh（缓存 = 仓根 public-images/）；改过 kind.yaml 必须重建集群
 ├─ 发布前验收 / canary 真流量 / 多节点调度与 PV / 真 DNS / 真证书链 / ELB 行为
 │   └─ 选 cloud：读 prod-deplyment/README.md
 │       ├─ 用集群内 harbor → hce-2.0-64bit-deploy.sh（镜像先入 harbor）
@@ -52,6 +52,14 @@
                              `kubectl create secret ... --dry-run=client -o yaml` 产物落 `certs/*-server-secret.yaml` / `*-client-secret.yaml`）
   - `self-signed-ca-cert.sh` 底层 openssl 封装（CA 仅生成一次、跨组件共用）
   - 证书链与消费契约见 `docs/shared/CERTIFICATES.md`
+
+离线镜像缓存（单一真源）
+- `public-images/`：平台依赖的第三方镜像 docker save 落盘 tar（bitnamilegacy/*、envoy 控制面/数据面、
+  kind node、keycloak、postgres、registry、nginx 等）。两个消费方共用同一份：
+  `local-kind-dev/load-images.sh`（回灌宿主 docker，本地 kind 离线部署）与
+  `prod-deplyment/stock-images.sh`（load 后重打 tag 备入目标 registry，云上部署）——
+  bitnamilegacy/* 不再依赖 docker.io 归档仓库可达性。tar 命名约定（`__`=/、末个 `_`=name:tag 分隔）
+  见 stock-images.sh 头注释；不入库（.gitignore）。
 
 云上生产部署（`prod-deplyment/`）
 - 面向云上托管 K8s（CCE 等）的构建环境就绪与平台部署脚手架，详见 `prod-deplyment/README.md`。

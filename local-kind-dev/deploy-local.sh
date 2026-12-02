@@ -1045,7 +1045,7 @@ preflight() {
     done
     if [ -n "$miss" ]; then
         log "FATAL: 宿主 docker 缺少镜像:${miss}"
-        log "       先执行 ./load-images.sh 回灌离线缓存（images/），再重跑"
+        log "       先执行 ./load-images.sh 回灌离线缓存（env 仓根 public-images/），再重跑"
         exit 1
     fi
     # 4) 宿主端口 8443/8082/443 须空闲或仅由 docker-proxy 持有（extraPortMappings 发布口）；
