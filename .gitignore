@@ -31,3 +31,5 @@ local-kind-dev/.kubeconfig
 
 # ---- release.sh 发布产物（大版本聚合包/SHA256SUMS/拉取的三仓代码副本，不入库）----
 /prod-deplyment/output/
+
+/public-images
