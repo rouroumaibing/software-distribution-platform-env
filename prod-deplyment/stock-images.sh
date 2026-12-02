@@ -12,7 +12,9 @@
 #   4. runner Job 镜像（--only job-images）：executor/job_builder.go 四个默认镜像的
 #      上游映射固化（git/curl/helm/kubectl）。kubectl 上游 bitnami/kubectl 已随 bitnami
 #      归档 404，缺省源改 bitnamilegacy/kubectl（KUBECTL_SOURCE 可指 registry.k8s.io/kubectl
-#      官方源，注意其 tag 形如 v1.30.3）。pull/push 按宿主平台单架构复制；arm 集群需
+#      官方源，注意其 tag 形如 v1.30.3）。四镜像各有离线 tar 快路径（IMAGES_DIR 内
+#      docker.io__<path>_<tag>.tar 命名，与 public-images/ 单一真源共用），缺失才 pull。
+#      pull/push 按宿主平台单架构复制；arm 集群需
 #      --all-platforms 能力的工具或 SDP_JOB_IMAGE_* 覆盖（多架构复制属独立工程）
 #
 # tar 命名约定（public-images/ 单一真源，local-kind-dev 与 prod-deployment 共用）：
@@ -183,17 +185,24 @@ stock_tars() {
 }
 
 stock_job_images() {
-    # 目标名扁平（<project>/git:2.45.2 等），与 job_builder.go Default* 一致
-    local item src dst name
+    # 目标名扁平（<project>/git:2.45.2 等），与 job_builder.go Default* 一致；
+    # 离线快路径：IMAGES_DIR 内有对应 tar 时直接 load 不出网，缺失才回退 pull upstream
+    local item src dst name tar
     for item in \
-        "git|${GIT_SOURCE}|git:2.45.2" \
-        "curl|${CURL_SOURCE}|curl:8.8.0" \
-        "helm|${HELM_SOURCE}|helm:3.14.4" \
-        "kubectl|${KUBECTL_SOURCE}|kubectl:1.30"; do
+        "git|docker.io__alpine__git_2.45.2.tar|${GIT_SOURCE}|git:2.45.2" \
+        "curl|docker.io__curlimages__curl_8.8.0.tar|${CURL_SOURCE}|curl:8.8.0" \
+        "helm|docker.io__alpine__helm_3.14.4.tar|${HELM_SOURCE}|helm:3.14.4" \
+        "kubectl|docker.io__bitnamilegacy__kubectl_1.30.tar|${KUBECTL_SOURCE}|kubectl:1.30"; do
         name="${item%%|*}"; item="${item#*|}"
+        tar="${IMAGES_DIR}/${item%%|*}"; item="${item#*|}"
         src="${item%%|*}"; dst="$(repo "${item##*|}")"
-        log "job 镜像 ${name}: ${src} -> ${dst}"
-        "${RUNTIME}" pull "${src}"
+        if [[ -f "${tar}" ]]; then
+            log "job 镜像 ${name}: ${tar} -> ${dst}（离线 tar）"
+            "${RUNTIME}" load -i "${tar}"
+        else
+            log "job 镜像 ${name}: ${src} -> ${dst}（离线 tar 缺失，回退 pull upstream）"
+            "${RUNTIME}" pull "${src}"
+        fi
         "${RUNTIME}" tag "${src}" "${dst}"
         "${RUNTIME}" push "${dst}"
     done
