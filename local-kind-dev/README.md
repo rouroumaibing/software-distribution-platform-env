@@ -129,4 +129,4 @@ cd software-distribution-platform-env/local-kind-dev
 
 ## 六、镜像构建工具链要求（containerd 路线）
 
-三组件镜像由各仓 `build/<comp>/build.sh` 构建；nerdctl / buildkitd 的版本要求、mirrors 配置与构建脚本行为要点统一见 docs 仓 `shared/BUILD-TOOLCHAIN.md`。docker.io 直连不通的节点可按 `prod-deplyment/hce-2.0-64bit-env.sh` 补齐 `/etc/buildkit/buildkitd.toml`。
+三组件镜像由各仓 `build/<comp>/build.sh` 构建；nerdctl / buildkitd 的版本要求、mirrors 配置与构建脚本行为要点统一见 docs 仓 `shared/BUILD-TOOLCHAIN.md`。docker.io 直连不通的节点可按 hub 仓 `scripts/sdp-node-ops.sh init-hce` 补齐 `/etc/buildkit/buildkitd.toml`。

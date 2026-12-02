@@ -1,6 +1,6 @@
 # test — 验证脚本（环境无关，本地 kind 与云上节点共跑一份）
 
-环境无关的真实验证脚本统一放本目录，脚本内自动探测环境（kubeconfig / 网关入口 / target / 凭据 / 破坏性权限），不设按环境分叉的 wrapper。新增验证类脚本进本目录，勿在 `local-kind-dev/` 或 `prod-deplyment/` 下另起副本。
+环境无关的真实验证脚本统一放本目录，脚本内自动探测环境（kubeconfig / 网关入口 / target / 凭据 / 破坏性权限），不设按环境分叉的 wrapper。新增验证类脚本进本目录，勿在 `local-kind-dev/` 下另起副本。
 
 ## 脚本清单
 
