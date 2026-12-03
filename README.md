@@ -61,6 +61,9 @@
   hub 仓 `scripts/sdp-node-ops.sh stock`（load 后重打 tag 备入目标 registry，云上部署）——
   bitnamilegacy/* 不再依赖 docker.io 归档仓库可达性。tar 命名约定（`__`=/、末个 `_`=name:tag 分隔）
   见 sdp-node-ops.sh stock 执行体头注释；不入库（.gitignore）。
+- `local-kind-dev/pull-official-images.sh`：官方上游拉取固化器（goharbor 官方全家桶 + registry.k8s.io/kubectl，
+  `--platform` 可选、单失败不中断、重跑幂等续补）——harbor chart 换血迁移的第二货源预置（ADR-0003），
+  与 load-images.sh 配对（save → load）。
 
 云上部署入口（pytest 仓部署用例 + hub 仓运维脚本）
 - 平台部署/验收链路真源 = pytest 仓 `TestCase/ssh/test_deploy_sdp.py`：
