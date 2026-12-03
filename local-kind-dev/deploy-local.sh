@@ -605,35 +605,32 @@ stage_harbor() {
 
 # ---- 阶段 3/5: images（三组件构建 + 推 harbor） ----
 stage_images() {
-    # 4. 构建三组件镜像（build.sh 只构建 + docker save，不推送；镜像推送统一见下方 node_push_to_harbor 循环）
+    # 4. 构建三组件镜像（build.sh 只构建 + save，不推送；镜像推送统一见下方 node_push_to_harbor 循环）
     BUILD_LOG_DIR="$ROOT/.logs"; mkdir -p "$BUILD_LOG_DIR"
     for comp in hub runner console; do
         mod_dir="$ROOT/software-distribution-platform-${comp}"
-        local_img="software-distribution-platform-${comp}:${VERSION}"
-        # 重建前清理同版本号旧镜像：否则 build.sh 不会重新打包最新源码，推送/部署后节点
-        # （imagePullPolicy: Always）仍拉到旧 digest，改码不生效。
-        if sdp_inspect "$local_img" >/dev/null 2>&1; then
-            log "cleaning stale local image ${local_img} before rebuild"
-            case "${SDP_RUNTIME}" in
-                docker)  docker rmi "$local_img" >/dev/null 2>&1 \
-                    || log "WARN: 移除旧镜像 ${local_img} 失败（build 将覆盖该 tag，继续）" ;;
-                nerdctl) nerdctl rmi "$local_img" >/dev/null 2>&1 \
-                    || log "WARN: 移除旧镜像 ${local_img} 失败（build 将覆盖该 tag，继续）" ;;
-            esac
-        fi
         log "building ${comp} (this may take a few minutes)"
         blog="$BUILD_LOG_DIR/build-${comp}.log"
         if ! ( cd "$mod_dir" && "$mod_dir/build/${comp}/build.sh" "$VERSION" ) >"$blog" 2>&1; then
             log "FATAL: ${comp} 构建失败，日志尾部如下（完整: ${blog}）:"
             tail -n 30 "$blog" | sed 's/^/    | /' >&2; exit 1
         fi
-        log "${comp} built ok (log: $blog)"
+        # 镜像 tag = build.sh 产物（版本+构建时间戳，不可变 tag）；从落盘 tar 名解析，
+        # 不在本脚本复刻 tag 命名（单一真源=build.sh 产物）。每次构建产出唯一 tag，
+        # 无需清理同版本号旧镜像。
+        img_tar=$(ls -t "$mod_dir/build/${comp}/output/images/software-distribution-platform-${comp}"-*.tar 2>/dev/null | head -1)
+        if [ -z "${img_tar}" ]; then
+            log "FATAL: ${comp} 镜像 tar 未找到（${mod_dir}/build/${comp}/output/images/）"; exit 1
+        fi
+        img_base=$(basename "${img_tar}" .tar)
+        declare -g "IMG_TAG_${comp}=${img_base#software-distribution-platform-${comp}-}"
+        log "${comp} built ok: ${comp}:${IMG_TAG_${comp}} (log: $blog)"
     done
     # 三组件镜像经节点推 harbor（build.sh 不推送；macOS Docker Desktop 下宿主 daemon 与节点网络隔离，
     # 直接 docker push 到 harbor.sdpworkflow.com:443 会失败，故统一走 node_push_to_harbor，
     # 与生产「节点经 Gateway 域名拉/推镜像」一致）。
     for comp in hub runner console; do
-        node_push_to_harbor "software-distribution-platform-${comp}:${VERSION}" \
+        node_push_to_harbor "software-distribution-platform-${comp}:${IMG_TAG_${comp}}" \
             || log "WARN: 节点推 ${comp} 失败（镜像未进 harbor，后续部署会 ImagePullBackOff）"
     done
     log "component images pushed to harbor (via node)"
@@ -829,8 +826,7 @@ stage_components() {
     COORDINATION_ENABLED="${COORDINATION_ENABLED:-true}"
     COORDINATION_CLUSTER_ID="${COORDINATION_CLUSTER_ID:-kind-dev}"
     HUB_HELM_ARGS=(
-        --set image.imageAddr="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/software-distribution-platform-hub:${VERSION}"
-        --set image.pullPolicy=Always
+        --set image.imageAddr="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/software-distribution-platform-hub:${IMG_TAG_hub:?需先跑 images 阶段}"
         --set-string image.imagePullSecrets=""
         --set basic.replicaCount="$HUB_REPLICAS"
         --set coordination.enabled="$COORDINATION_ENABLED"
@@ -976,10 +972,9 @@ stage_components() {
 
     # 10. runner（image 从 harbor）
     "$HELM" upgrade --install runner "$RUNNER_DIR/build/runner/charts/software-distribution-platform-runner" \
-        -n "$NS" --set image.imageAddr="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/software-distribution-platform-runner:${VERSION}" --set image.pullPolicy=Always
-    # 同版本号重建后强制重启触发 re-pull：脚本注入 imagePullPolicy=Always 强拉同 tag 新 digest
-    # （chart 默认 IfNotPresent 生产友好；此处覆盖为 Always 仅服务本地同号迭代，image 字符串未变时 helm
-    # upgrade 不触发滚动更新，否则旧镜像继续运行）。
+        -n "$NS" --set image.imageAddr="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/software-distribution-platform-runner:${IMG_TAG_runner:?需先跑 images 阶段}"
+    # 镜像 tag 含构建时间戳（不可变 tag）：改码重建后 image 字符串变化，helm upgrade 自触发滚动更新；
+    # restart 为幂等兜底（image 未变的重跑场景不产生副作用）。
     kubectl -n "$NS" rollout restart deploy/runner
     kubectl -n "$NS" rollout status deploy/runner --timeout=180s
     log "runner ready"
@@ -994,7 +989,7 @@ stage_components() {
             --set auth.keycloakRedirectUri="https://${SDP_GATEWAY_DOMAIN}:8443/auth/callback"
         )
     fi
-    CONSOLE_HELM_ARGS=(--set image.imageAddr="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/software-distribution-platform-console:${VERSION}" --set image.pullPolicy=Always)
+    CONSOLE_HELM_ARGS=(--set image.imageAddr="${HARBOR_REGISTRY}/${HARBOR_PROJECT}/software-distribution-platform-console:${IMG_TAG_console:?需先跑 images 阶段}")
     if [ ${#AUTH_SETS_CONSOLE[@]} -gt 0 ]; then CONSOLE_HELM_ARGS+=("${AUTH_SETS_CONSOLE[@]}"); fi
     "$HELM" upgrade --install console "$CONSOLE_DIR/build/console/charts/software-distribution-platform-console" \
         -n "$NS" "${CONSOLE_HELM_ARGS[@]}"
