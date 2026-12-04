@@ -849,12 +849,18 @@ SAFETY_CHECKS = {
 }
 
 
-def _validate(config, ctx):
-    """纯配置值校验（不触达系统）；非法配置返回 2。"""
+def _validate(config, ctx, keys=None):
+    """纯配置值校验（不触达系统）；非法配置返回 2。
+
+    keys 为本次执行将触达的服务集合（None = 全量）——校验面与影响面一致：
+    --service 单服务安装只校验该服务，不被其他服务的不可行配置连坐。
+    """
     if not isinstance(config, dict):
         ctx.error("配置文件根节点必须是映射（mapping）")
         return 2
     for key, fn in REGISTRY.items():
+        if keys is not None and key not in keys:
+            continue
         svc_cfg = config.get(key) or {}
         if not svc_cfg.get("enable", False):
             continue
@@ -884,7 +890,8 @@ def main(argv=None):
     ctx.info(f"加载配置: {args.config}")
     config, _ = load_config(args.config, ctx)
 
-    if _validate(config, ctx) != 0:
+    order = [args.service] if args.service else list(REGISTRY.keys())
+    if _validate(config, ctx, keys=set(order)) != 0:
         return 2
     if args.validate:
         ctx.info("配置校验通过")
@@ -893,7 +900,6 @@ def main(argv=None):
     require_root(ctx)
     disable_firewall(ctx)  # 全局准备：关闭防火墙，确保四服务端口可访问
 
-    order = [args.service] if args.service else list(REGISTRY.keys())
     for key in order:
         fn = REGISTRY.get(key)
         if fn is None:
