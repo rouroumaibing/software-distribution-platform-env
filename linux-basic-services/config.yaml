@@ -9,7 +9,8 @@ yum:
 
 nfs:
   enable: true
-  data_path: /data/nfs   # 导出目录（允许任意主机挂载）
+  data_path: /data/nfs   # 导出目录
+  allow_net: 192.168.0.0/24   # 允许挂载的网段（空 = 任意主机）
 
 ntp:
   enable: true

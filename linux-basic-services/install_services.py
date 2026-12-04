@@ -649,7 +649,8 @@ def deploy_nfs(cfg, ctx):
     ctx.run("yum install -y nfs-utils rpcbind")
     ctx.run(f"mkdir -p {data_path}")
     ctx.run(f"chmod +x {data_path}")
-    line = f"{data_path} *(rw,no_root_squash,sync,no_subtree_check) {MARK}\n"
+    allow_net = (cfg.get("allow_net", "") or "").strip() or "*"
+    line = f"{data_path} {allow_net}(rw,no_root_squash,sync,no_subtree_check) {MARK}\n"
     if ctx.dry_run:
         ctx.info(f"would append to {exports}: {line.strip()}")
     else:
