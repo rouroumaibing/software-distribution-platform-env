@@ -3,12 +3,9 @@
 
 # ---- kind 集群自动生成的 kubeconfig（含 CA 数据与本地地址，环境相关，绝不入库）----
 /.kubeconfig
-/local-kind-dev/.kubeconfig
 
 # ---- 第三方 helm chart 二进制：不入库，避免仓库膨胀与版本漂移 ----
-# 部署前需手动放置或从 helm registry 拉取（oci://docker.io/envoyproxy/gateway-helm v1.6.1、
-# oci://registry-1.docker.io/bitnamicharts/harbor 27.0.3），见 README 各组件说明。
-/local-kind-dev/deploy/*.tgz
+# 部署前需手动放置或从 helm registry 拉取（oci://registry-1.docker.io/bitnamicharts/harbor 27.0.3），见 README 各组件说明。
 /harbor/*.tgz
 
 # ---- 证书生成产物（cert-create.sh 运行期生成；含 *.key 私钥，绝不入库）----
@@ -22,9 +19,6 @@
 /envoygateway/
 # harbor 安装/命令笔记（内含完整 values heredoc 与明文口令，正式 values 以 harbor/values.yaml 为准）
 /harbor/harbor-command-guide.txt
-
-# ---- deploy-local.sh 阶段化跨段状态（本地运行时产物，不入库）----
-/local-kind-dev/.deploy-state.env
 
 # ---- 离线镜像缓存（docker save 落盘，约 1.6GB；load-images.sh / stock-images.sh 共用，不入库）----
 /public-images

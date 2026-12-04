@@ -3,12 +3,12 @@
 # 本文件【自包含、独立于 sdp 网关】：自带 GatewayClass(harbor-eg) + EnvoyProxy(harbor-eg)
 # + Gateway(harbor-gateway) + HTTPRoute，不引用 sdp 的网关基础设施（gateway-sdp.yaml / sdp-eg）。
 # 域名统一为 harbor.sdpworkflow.com（标准 443，仅经 Gateway 暴露，不出现在任何镜像引用里；
-# 见 local-kind-dev/deploy/kind.yaml —— 节点经网关 ClusterIP 在集群内直达，宿主经 extraPortMappings 443->NodePort 30443）。
+# 节点经网关 ClusterIP 在集群内直达，云上经 ELB 443 暴露）。
 #
 # 前置：
 #   - EG controller 已装（envoy-gateway-helm-v1.6.1.tgz），且 harbor-eg 的 envoy 镜像走 localhost:5000 预推
 #     （bootstrap，envoy 自身镜像不能依赖 harbor —— harbor 可达性反而要靠它）。
-#   - harbor-tls Secret 已建（cert-build/certs/harbor.{crt,key}，SAN *.sdpworkflow.com），由 deploy-local.sh 创建。
+#   - harbor-tls Secret 已建（cert-build/certs/harbor.{crt,key}，SAN *.sdpworkflow.com），由 pytest 部署用例创建。
 ---
 # 独立的 GatewayClass（harbor 专用，不复用 sdp 的 sdp-eg）
 apiVersion: gateway.networking.k8s.io/v1
@@ -25,7 +25,7 @@ spec:
 ---
 # 独立的 EnvoyProxy（harbor 专用数据面，type: NodePort：宿主经 kind extraPortMappings 443->30443 直达）。
 # 节点在集群内直接经网关 ClusterIP 拉镜像（harbor.sdpworkflow.com -> 网关 ClusterIP，不经宿主进程）；
-# 固定 nodePort 由 deploy-local.sh 在 svc 创建后幂等 patch（CRD 无法声明固定值，实测不回改）。
+# 数据面 svc 由 CCE 插件按 Gateway listener 创建 ELB。
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
